@@ -1,6 +1,7 @@
 """Multi-Agent AI Orchestrator powered by Groq."""
 
 import json
+import re
 import time
 import urllib.request
 import urllib.error
@@ -10,7 +11,19 @@ from agents import AGENTS, AGENT_MAP
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models"
 DEFAULT_MODEL = "openai/gpt-oss-20b"
-FALLBACK_MODEL = "openai/gpt-oss-20b"
+FALLBACK_MODEL = "openai/gpt-oss-120b"
+
+
+def _parse_retry_wait(body: str, headers, attempt: int) -> float:
+    m = re.search(r"try again in ([\d.]+)s", body, re.IGNORECASE)
+    if m:
+        return min(65.0, float(m.group(1)) + 1.5)
+    if headers and headers.get("Retry-After"):
+        try:
+            return min(65.0, float(headers.get("Retry-After")) + 1.5)
+        except ValueError:
+            pass
+    return min(60.0, 5.0 * (attempt + 1))
 
 
 def _groq_request(url: str, api_key: str, payload: dict | None = None, timeout: int = 60) -> dict:
@@ -19,7 +32,8 @@ def _groq_request(url: str, api_key: str, payload: dict | None = None, timeout: 
         "Content-Type": "application/json",
         "User-Agent": "ai-agency-orchestrator/1.0",
     }
-    for attempt in range(3):
+    tried_fallback = False
+    for attempt in range(8):
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data else "GET")
         try:
@@ -27,11 +41,13 @@ def _groq_request(url: str, api_key: str, payload: dict | None = None, timeout: 
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", errors="replace")
-            if e.code == 429 and attempt < 2:
-                if payload and payload.get("model") != FALLBACK_MODEL:
+            if e.code == 429 and attempt < 7:
+                if payload and not tried_fallback and payload.get("model") != FALLBACK_MODEL:
+                    tried_fallback = True
                     payload = {**payload, "model": FALLBACK_MODEL}
                     continue
-                time.sleep(3 * (attempt + 1))
+                wait_sec = _parse_retry_wait(body, e.headers, attempt)
+                time.sleep(wait_sec)
                 continue
             raise RuntimeError(f"Groq API error {e.code}: {body}") from e
     raise RuntimeError("Groq API request failed after retries")
