@@ -5,6 +5,7 @@ import json
 import os
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 DEFAULT_PAYOUT_WALLET = "0xceb4670834396463E74975746C4db22A955eE3D1"
@@ -59,10 +60,20 @@ def submit_bounty_pr(
     if not repo_full or "/" not in repo_full:
         return {"ok": False, "error": f"Invalid repo: {repo_full}"}
 
-    upload_files = [
-        f for f in files
-        if f and not f.endswith("PR_DRAFT.md") and "__pycache__" not in f and not f.endswith(".pyc")
-    ]
+    upload_files = []
+    for f in files:
+        if not f:
+            continue
+        clean = f.replace("\\", "/").lstrip("./")
+        if (
+            clean.endswith("PR_DRAFT.md")
+            or "__pycache__" in clean
+            or clean.endswith(".pyc")
+            or clean.startswith(".github/workflows/")
+        ):
+            continue
+        upload_files.append(clean)
+
     if not upload_files:
         return {"ok": False, "error": "No solution files to submit"}
 
@@ -78,7 +89,7 @@ def submit_bounty_pr(
         fork_full = f"{username}/{repo_name}"
 
         base_sha = None
-        for _ in range(5):
+        for _ in range(6):
             try:
                 ref_data = _gh_request(
                     "GET",
@@ -100,7 +111,9 @@ def submit_bounty_pr(
             token,
             {"ref": f"refs/heads/{branch_name}", "sha": base_sha},
         )
+        time.sleep(1)
 
+        committed_count = 0
         for rel_path in upload_files:
             full_path = os.path.join(project_dir, rel_path)
             if not os.path.isfile(full_path):
@@ -108,11 +121,12 @@ def submit_bounty_pr(
             with open(full_path, "rb") as fp:
                 b64_content = base64.b64encode(fp.read()).decode("ascii")
 
+            encoded_path = urllib.parse.quote(rel_path, safe="/")
             existing_sha = None
             try:
                 existing = _gh_request(
                     "GET",
-                    f"https://api.github.com/repos/{fork_full}/contents/{rel_path}?ref={branch_name}",
+                    f"https://api.github.com/repos/{fork_full}/contents/{encoded_path}?ref={branch_name}",
                     token,
                 )
                 existing_sha = existing.get("sha")
@@ -126,12 +140,25 @@ def submit_bounty_pr(
             }
             if existing_sha:
                 commit_payload["sha"] = existing_sha
-            _gh_request(
-                "PUT",
-                f"https://api.github.com/repos/{fork_full}/contents/{rel_path}",
-                token,
-                commit_payload,
-            )
+
+            for attempt in range(3):
+                try:
+                    _gh_request(
+                        "PUT",
+                        f"https://api.github.com/repos/{fork_full}/contents/{encoded_path}",
+                        token,
+                        commit_payload,
+                    )
+                    committed_count += 1
+                    break
+                except urllib.error.HTTPError as put_err:
+                    if put_err.code == 404 and attempt < 2:
+                        time.sleep(1.5)
+                        continue
+                    raise
+
+        if committed_count == 0:
+            return {"ok": False, "error": "No files were committed to fork branch"}
 
         pr_draft_text = ""
         draft_path = os.path.join(project_dir, "PR_DRAFT.md")
