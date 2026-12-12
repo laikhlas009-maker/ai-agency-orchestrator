@@ -1,6 +1,7 @@
-"""Multi-Agent AI Orchestrator powered by Groq."""
+"""Multi-Agent AI Orchestrator powered by Groq (with multi-model rotation & free fallback)."""
 
 import json
+import os
 import re
 import time
 import urllib.request
@@ -13,6 +14,21 @@ GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models"
 DEFAULT_MODEL = "openai/gpt-oss-20b"
 FALLBACK_MODEL = "openai/gpt-oss-120b"
 
+# Each Groq free-tier model has its own independent 200K+ TPD bucket.
+GROQ_MODEL_CHAIN = [
+    "openai/gpt-oss-20b",
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-safeguard-20b",
+]
+
+# Track per-model cooldown timestamps so exhausted models are skipped immediately.
+_MODEL_COOLDOWNS: dict[str, float] = {}
+
+
+def _strip_think_tags(text: str) -> str:
+    return re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+
 
 def _parse_retry_wait(body: str, headers, attempt: int) -> float:
     m = re.search(r"try again in ([\d.]+)s", body, re.IGNORECASE)
@@ -24,6 +40,22 @@ def _parse_retry_wait(body: str, headers, attempt: int) -> float:
         except ValueError:
             pass
     return min(60.0, 5.0 * (attempt + 1))
+
+
+def _is_daily_limit(body: str) -> bool:
+    low = body.lower()
+    return "tokens per day" in low or "(tpd)" in low or "requests per day" in low or "(rpd)" in low
+
+
+def _pick_groq_model(preferred: str, tried: set[str]) -> str | None:
+    now = time.time()
+    candidates = [preferred] + [m for m in GROQ_MODEL_CHAIN if m != preferred]
+    for m in candidates:
+        if m in tried:
+            continue
+        if _MODEL_COOLDOWNS.get(m, 0.0) <= now:
+            return m
+    return None
 
 
 def _shrink_payload_for_413(payload: dict, shrink_step: int) -> dict:
@@ -47,36 +79,132 @@ def _shrink_payload_for_413(payload: dict, shrink_step: int) -> dict:
     return updated
 
 
+def _openai_compat_post(url: str, api_key: str, payload: dict, timeout: int = 60, extra_headers: dict | None = None) -> dict:
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "User-Agent": "ai-agency-orchestrator/1.0",
+    }
+    if extra_headers:
+        headers.update(extra_headers)
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _fallback_provider_request(payload: dict, timeout: int = 60) -> dict | None:
+    """Try optional free-tier OpenAI-compatible providers if all Groq models hit TPD."""
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if gemini_key:
+        gem_model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+        gem_payload = {
+            "model": gem_model,
+            "messages": payload.get("messages", []),
+            "temperature": payload.get("temperature", 0.4),
+            "max_tokens": payload.get("max_tokens", 2048),
+        }
+        try:
+            return _openai_compat_post(
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                gemini_key,
+                gem_payload,
+                timeout=timeout,
+            )
+        except Exception:
+            pass
+
+    openrouter_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    if openrouter_key:
+        or_model = os.getenv("OPENROUTER_MODEL", "openrouter/free").strip() or "openrouter/free"
+        or_payload = {
+            "model": or_model,
+            "messages": payload.get("messages", []),
+            "temperature": payload.get("temperature", 0.4),
+            "max_tokens": payload.get("max_tokens", 2048),
+        }
+        try:
+            return _openai_compat_post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                openrouter_key,
+                or_payload,
+                timeout=timeout,
+                extra_headers={"HTTP-Referer": "https://github.com/laikhlas009-maker/ai-agency-orchestrator"},
+            )
+        except Exception:
+            pass
+
+    return None
+
+
 def _groq_request(url: str, api_key: str, payload: dict | None = None, timeout: int = 60) -> dict:
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
         "User-Agent": "ai-agency-orchestrator/1.0",
     }
-    tried_fallback = False
+    if payload is None:
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    tried_models: set[str] = set()
     shrink_step = 0
-    for attempt in range(8):
-        data = json.dumps(payload).encode("utf-8") if payload is not None else None
-        req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data else "GET")
+    last_error = ""
+    current_payload = dict(payload)
+
+    for attempt in range(10):
+        preferred = current_payload.get("model", DEFAULT_MODEL)
+        model = _pick_groq_model(preferred, tried_models)
+        if model is None:
+            fb_res = _fallback_provider_request(current_payload, timeout=timeout)
+            if fb_res is not None:
+                return fb_res
+            break
+
+        current_payload["model"] = model
+        if "gpt-oss" in model:
+            current_payload["reasoning_effort"] = "low"
+        else:
+            current_payload.pop("reasoning_effort", None)
+
+        data = json.dumps(current_payload).encode("utf-8")
+        req = urllib.request.Request(url, data=data, headers=headers, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", errors="replace")
-            if e.code == 413 and payload and shrink_step < 3:
-                payload = _shrink_payload_for_413(payload, shrink_step)
+            last_error = f"Groq API error {e.code}: {body}"
+            if e.code == 413 and shrink_step < 3:
+                current_payload = _shrink_payload_for_413(current_payload, shrink_step)
                 shrink_step += 1
                 continue
-            if e.code == 429 and attempt < 7:
-                if payload and not tried_fallback and payload.get("model") != FALLBACK_MODEL:
-                    tried_fallback = True
-                    payload = {**payload, "model": FALLBACK_MODEL}
+            if e.code == 429:
+                tried_models.add(model)
+                if _is_daily_limit(body):
+                    _MODEL_COOLDOWNS[model] = time.time() + 1800.0
                     continue
                 wait_sec = _parse_retry_wait(body, e.headers, attempt)
-                time.sleep(wait_sec)
+                _MODEL_COOLDOWNS[model] = time.time() + max(wait_sec, 30.0)
+                if _pick_groq_model(preferred, tried_models) is not None:
+                    continue
+                fb_res = _fallback_provider_request(current_payload, timeout=timeout)
+                if fb_res is not None:
+                    return fb_res
+                time.sleep(min(wait_sec, 20.0))
+                tried_models.clear()
                 continue
-            raise RuntimeError(f"Groq API error {e.code}: {body}") from e
-    raise RuntimeError("Groq API request failed after retries")
+            if e.code in (400, 404) and ("decommissioned" in body.lower() or "not found" in body.lower() or "does not exist" in body.lower()):
+                tried_models.add(model)
+                _MODEL_COOLDOWNS[model] = time.time() + 86400.0
+                continue
+            raise RuntimeError(last_error) from e
+
+    fb_res = _fallback_provider_request(current_payload, timeout=timeout)
+    if fb_res is not None:
+        return fb_res
+    raise RuntimeError(last_error or "Groq API request failed after retries across all models")
 
 
 def list_models(api_key: str) -> list[str]:
@@ -100,11 +228,11 @@ def chat_completion(
     if "gpt-oss" in model:
         payload["reasoning_effort"] = "low"
     res = _groq_request(GROQ_CHAT_URL, api_key, payload)
-    choice = (res["choices"][0]["message"].get("content") or "").strip()
+    choice = _strip_think_tags((res["choices"][0]["message"].get("content") or "").strip())
     if not choice:
         payload["max_tokens"] = min(max(max_tokens * 2, 2048), 2560)
         res = _groq_request(GROQ_CHAT_URL, api_key, payload)
-        choice = (res["choices"][0]["message"].get("content") or "").strip()
+        choice = _strip_think_tags((res["choices"][0]["message"].get("content") or "").strip())
     usage = res.get("usage", {})
     return {"content": choice, "usage": usage}
 
@@ -235,4 +363,3 @@ def orchestrate(
         "total_ms": total_ms,
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
-
