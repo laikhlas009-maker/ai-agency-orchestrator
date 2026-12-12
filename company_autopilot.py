@@ -38,7 +38,7 @@ def _http_get_text(url: str, timeout: int = 12) -> str:
 
 def fetch_open_bounties(limit: int = 10) -> list[dict]:
     """Fetch recent open bounty issues from GitHub (both low and high competition)."""
-    exclusions = "-repo:Ikalus1988/MisakaNet -repo:relayhop/sn-monetization-runtime -repo:oven-sh/bun -repo:zhangjiayang6835-cyber/bounty-plaza -label:intern"
+    exclusions = "-repo:Ikalus1988/MisakaNet -repo:relayhop/sn-monetization-runtime -repo:oven-sh/bun -repo:zhangjiayang6835-cyber/bounty-plaza -repo:alfrexo95/bounty-bot -label:intern"
     queries = [
         f'language:python label:bounty state:open is:issue no:assignee {exclusions}',
         f'language:typescript label:bounty state:open is:issue no:assignee {exclusions}',
@@ -70,6 +70,7 @@ def fetch_open_bounties(limit: int = 10) -> list[dict]:
                     "ikalus1988/misakanet",
                     "oven-sh/bun",
                     "zhangjiayang6835-cyber/bounty-plaza",
+                    "alfrexo95/bounty-bot",
                 )
                 if any(sr in repo_full_check for sr in skip_repos):
                     continue
@@ -195,18 +196,10 @@ def is_bounty_claimed(repo_full: str, issue_number: int | None) -> bool:
         return False
     owner_l = repo_full.split("/")[0].lower()
     claim_phrases = (
-        "taking this bounty",
-        "i am taking",
-        "i'm taking",
-        "i will take",
-        "i'll take",
-        "claiming this",
-        "/claim",
-        "working on this",
-        "assigned to me",
         "pull request submitted",
         "opened a pr",
         "submitted a pr",
+        "created a pr",
         "/pull/",
         "pr #",
     )
