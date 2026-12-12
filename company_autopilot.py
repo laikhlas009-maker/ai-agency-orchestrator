@@ -38,11 +38,12 @@ def _http_get_text(url: str, timeout: int = 12) -> str:
 
 def fetch_open_bounties(limit: int = 10) -> list[dict]:
     """Fetch recent open bounty issues from GitHub (both low and high competition)."""
+    exclusions = "-repo:Ikalus1988/MisakaNet -repo:relayhop/sn-monetization-runtime -repo:oven-sh/bun -repo:zhangjiayang6835-cyber/bounty-plaza -label:intern"
     queries = [
-        'language:python label:bounty state:open is:issue no:assignee',
-        'language:typescript label:bounty state:open is:issue no:assignee',
-        'label:"💎 Bounty" state:open is:issue no:assignee',
-        'label:bounty state:open is:issue no:assignee',
+        f'language:python label:bounty state:open is:issue no:assignee {exclusions}',
+        f'language:typescript label:bounty state:open is:issue no:assignee {exclusions}',
+        f'label:"💎 Bounty" state:open is:issue no:assignee {exclusions}',
+        f'label:bounty state:open is:issue no:assignee {exclusions}',
     ]
     seen_urls = set()
     repo_counts = {}
@@ -68,6 +69,7 @@ def fetch_open_bounties(limit: int = 10) -> list[dict]:
                     "relayhop/sn-monetization-runtime",
                     "ikalus1988/misakanet",
                     "oven-sh/bun",
+                    "zhangjiayang6835-cyber/bounty-plaza",
                 )
                 if any(sr in repo_full_check for sr in skip_repos):
                     continue
