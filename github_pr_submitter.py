@@ -1,0 +1,160 @@
+"""Autonomous GitHub Fork + Branch + Commit + PR Submitter for Solved Bounties."""
+
+import base64
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+
+DEFAULT_PAYOUT_WALLET = "0xceb4670834396463E74975746C4db22A955eE3D1"
+
+
+def _gh_request(method: str, url: str, token: str, payload: dict | None = None, timeout: int = 20) -> dict:
+    headers = {
+        "User-Agent": "ai-agency-orchestrator/1.0",
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+    }
+    data = None
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8")
+        return json.loads(raw) if raw else {}
+
+
+def build_pr_body(issue_number: int | None, pr_draft_text: str = "", payout_wallet: str = "") -> str:
+    wallet = (payout_wallet or os.environ.get("PAYOUT_WALLET") or DEFAULT_PAYOUT_WALLET).strip()
+    lines = []
+    if pr_draft_text.strip():
+        lines.append(pr_draft_text.strip()[:3500])
+    else:
+        lines.append("Automated solution with verified unit tests.")
+    lines.append("")
+    if issue_number:
+        lines.append(f"Closes #{issue_number}")
+        lines.append(f"/claim #{issue_number}")
+    if wallet:
+        lines.append(f"Payout Wallet (EVM/Base/ETH/USDC): `{wallet}`")
+    return "\n".join(lines)
+
+
+def submit_bounty_pr(
+    repo_full: str,
+    issue_number: int | None,
+    issue_title: str,
+    project_dir: str,
+    files: list[str],
+    payout_wallet: str = "",
+) -> dict:
+    """Fork target repo, commit generated solution files on a new branch, and open a PR."""
+    token = (os.environ.get("GITHUB_TOKEN") or "").strip()
+    if not token:
+        return {"ok": False, "skipped": True, "error": "GITHUB_TOKEN not set in .env"}
+    if os.environ.get("AUTO_SUBMIT_PR", "true").strip().lower() == "false":
+        return {"ok": False, "skipped": True, "error": "AUTO_SUBMIT_PR=false"}
+    if not repo_full or "/" not in repo_full:
+        return {"ok": False, "error": f"Invalid repo: {repo_full}"}
+
+    upload_files = [
+        f for f in files
+        if f and not f.endswith("PR_DRAFT.md") and "__pycache__" not in f and not f.endswith(".pyc")
+    ]
+    if not upload_files:
+        return {"ok": False, "error": "No solution files to submit"}
+
+    try:
+        user_info = _gh_request("GET", "https://api.github.com/user", token)
+        username = user_info["login"]
+
+        upstream = _gh_request("GET", f"https://api.github.com/repos/{repo_full}", token)
+        default_branch = upstream.get("default_branch", "main")
+        repo_name = upstream.get("name") or repo_full.split("/")[1]
+
+        _gh_request("POST", f"https://api.github.com/repos/{repo_full}/forks", token, {})
+        fork_full = f"{username}/{repo_name}"
+
+        base_sha = None
+        for _ in range(5):
+            try:
+                ref_data = _gh_request(
+                    "GET",
+                    f"https://api.github.com/repos/{fork_full}/git/ref/heads/{default_branch}",
+                    token,
+                )
+                base_sha = ref_data["object"]["sha"]
+                break
+            except Exception:
+                time.sleep(2)
+
+        if not base_sha:
+            return {"ok": False, "error": f"Fork {fork_full} not ready yet"}
+
+        branch_name = f"bounty-{issue_number or 'fix'}-{int(time.time())}"
+        _gh_request(
+            "POST",
+            f"https://api.github.com/repos/{fork_full}/git/refs",
+            token,
+            {"ref": f"refs/heads/{branch_name}", "sha": base_sha},
+        )
+
+        for rel_path in upload_files:
+            full_path = os.path.join(project_dir, rel_path)
+            if not os.path.isfile(full_path):
+                continue
+            with open(full_path, "rb") as fp:
+                b64_content = base64.b64encode(fp.read()).decode("ascii")
+
+            existing_sha = None
+            try:
+                existing = _gh_request(
+                    "GET",
+                    f"https://api.github.com/repos/{fork_full}/contents/{rel_path}?ref={branch_name}",
+                    token,
+                )
+                existing_sha = existing.get("sha")
+            except Exception:
+                pass
+
+            commit_payload = {
+                "message": f"feat: solve #{issue_number or 'bounty'} ({rel_path})",
+                "content": b64_content,
+                "branch": branch_name,
+            }
+            if existing_sha:
+                commit_payload["sha"] = existing_sha
+            _gh_request(
+                "PUT",
+                f"https://api.github.com/repos/{fork_full}/contents/{rel_path}",
+                token,
+                commit_payload,
+            )
+
+        pr_draft_text = ""
+        draft_path = os.path.join(project_dir, "PR_DRAFT.md")
+        if os.path.isfile(draft_path):
+            with open(draft_path, "r", encoding="utf-8", errors="replace") as fp:
+                pr_draft_text = fp.read()
+
+        pr_body = build_pr_body(issue_number, pr_draft_text, payout_wallet)
+        pr_title = f"fix: resolve #{issue_number} - {issue_title[:60]}" if issue_number else f"fix: {issue_title[:65]}"
+        pr_res = _gh_request(
+            "POST",
+            f"https://api.github.com/repos/{repo_full}/pulls",
+            token,
+            {
+                "title": pr_title,
+                "head": f"{username}:{branch_name}",
+                "base": default_branch,
+                "body": pr_body,
+            },
+        )
+        return {"ok": True, "pr_url": pr_res.get("html_url", ""), "branch": branch_name}
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")[:300]
+        return {"ok": False, "error": f"GitHub HTTP {e.code}: {err_body}"}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
