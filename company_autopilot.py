@@ -38,7 +38,7 @@ def _http_get_text(url: str, timeout: int = 12) -> str:
 
 def fetch_open_bounties(limit: int = 10) -> list[dict]:
     """Fetch recent open bounty issues from GitHub (both low and high competition)."""
-    exclusions = "-repo:Ikalus1988/MisakaNet -repo:relayhop/sn-monetization-runtime -repo:oven-sh/bun -repo:zhangjiayang6835-cyber/bounty-plaza -repo:alfrexo95/bounty-bot -label:intern"
+    exclusions = "-repo:Ikalus1988/MisakaNet -repo:relayhop/sn-monetization-runtime -repo:oven-sh/bun -repo:zhangjiayang6835-cyber/bounty-plaza -repo:alfrexo95/bounty-bot -repo:WholeTroutMedia/protocol-conformance-relay -repo:WholeTroutMedia/agent-conformance-quarantine -repo:PhanKhoa95/oss-bot-trap-benchmark -repo:dmarzzz/bounty-tmplpath -label:intern"
     queries = [
         f'language:python label:bounty state:open is:issue no:assignee {exclusions}',
         f'language:typescript label:bounty state:open is:issue no:assignee {exclusions}',
@@ -71,6 +71,9 @@ def fetch_open_bounties(limit: int = 10) -> list[dict]:
                     "oven-sh/bun",
                     "zhangjiayang6835-cyber/bounty-plaza",
                     "alfrexo95/bounty-bot",
+                    "wholetroutmedia/",
+                    "oss-bot-trap",
+                    "bounty-tmplpath",
                 )
                 if any(sr in repo_full_check for sr in skip_repos):
                     continue
@@ -108,6 +111,13 @@ def fetch_open_bounties(limit: int = 10) -> list[dict]:
                     "shows a screenshot",
                     "screen recording",
                     "record a video",
+                    "bounty policy: not funded",
+                    "automated ci regression mirror",
+                    "automated ci conformance runner",
+                    "bot-trap",
+                    "honeypot",
+                    "recount_grimm_",
+                    "recount_bot_",
                 )
                 if any(p in title_l or p in body_l for p in skip_phrases):
                     continue
@@ -224,10 +234,12 @@ def is_bounty_claimed(repo_full: str, issue_number: int | None) -> bool:
 def pick_best_bounty(api_key: str, bounties: list[dict], seen_ids: list[str], model: str) -> dict | None:
     candidates = [b for b in bounties if b["id"] not in seen_ids]
     fresh = []
-    for b in candidates[:12]:
+    for b in candidates:
         if b.get("comments", 0) > 0 and is_bounty_claimed(b["repo"], b.get("number")):
             continue
         fresh.append(b)
+        if len(fresh) >= 12:
+            break
     if not fresh:
         return None
     brief = "\n".join(
@@ -303,7 +315,7 @@ def run_autopilot_cycle(api_key: str, model: str = DEFAULT_MODEL, notify_cb=None
     cycle_num = ap["cycle_count"]
     save_memory(mem)
 
-    bounties = fetch_open_bounties(limit=16)
+    bounties = fetch_open_bounties(limit=24)
     chosen_bounty = pick_best_bounty(api_key, bounties, ap.get("seen_bounties", []), model)
 
     if chosen_bounty:
