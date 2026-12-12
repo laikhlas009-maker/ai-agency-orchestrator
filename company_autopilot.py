@@ -1,7 +1,8 @@
-"""Zero-Touch Autonomous Company Autopilot (Bounty Hunter + Repo Context + Self-Ideation)."""
+"""Zero-Touch Autonomous Company Autopilot (High-Win-Rate Bounty Hunter + Self-Ideation)."""
 
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -21,7 +22,7 @@ def _gh_headers() -> dict:
     return h
 
 
-def _http_get_json(url: str, headers: dict | None = None, timeout: int = 15) -> dict:
+def _http_get_json(url: str, headers: dict | None = None, timeout: int = 15):
     req = urllib.request.Request(url, headers=headers or _gh_headers(), method="GET")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
@@ -34,7 +35,7 @@ def _http_get_text(url: str, timeout: int = 12) -> str:
 
 
 def fetch_open_bounties(limit: int = 10) -> list[dict]:
-    """Fetch recent open, low-competition bounty issues from GitHub."""
+    """Fetch recent open bounty issues from GitHub (both low and high competition)."""
     queries = [
         "label:bounty state:open is:issue no:assignee",
         '"algora.io/bounties" state:open is:issue',
@@ -71,12 +72,31 @@ def fetch_open_bounties(limit: int = 10) -> list[dict]:
                 )
         except Exception:
             continue
-    results.sort(key=lambda b: b["comments"])
     return results[:limit]
 
 
-def fetch_repo_context(repo_full: str) -> str:
-    """Fetch real repo tree + README snippet so agents code against the actual codebase."""
+def fetch_issue_competition(repo_full: str, issue_number: int | None) -> str:
+    """Read existing issue comments so agents spot gaps/rejections in competitor attempts."""
+    if not repo_full or not issue_number:
+        return ""
+    try:
+        comments = _http_get_json(
+            f"https://api.github.com/repos/{repo_full}/issues/{issue_number}/comments?per_page=8"
+        )
+        if not isinstance(comments, list) or not comments:
+            return "Competitor Activity: No comments yet (first-mover advantage)."
+        lines = []
+        for c in comments[-6:]:
+            user = (c.get("user") or {}).get("login", "unknown")
+            body = (c.get("body") or "").replace("\n", " ")[:240]
+            lines.append(f"- @{user}: {body}")
+        return "Existing Issue Comments / Competitor Attempts:\n" + "\n".join(lines)
+    except Exception:
+        return ""
+
+
+def fetch_repo_context(repo_full: str, issue_text: str = "") -> str:
+    """Fetch real repo tree + README + up to 2 relevant source files."""
     if not repo_full or "/" not in repo_full:
         return ""
     parts = []
@@ -86,7 +106,7 @@ def fetch_repo_context(repo_full: str) -> str:
         tree_data = _http_get_json(
             f"https://api.github.com/repos/{repo_full}/git/trees/{default_branch}?recursive=1"
         )
-        paths = [t["path"] for t in tree_data.get("tree", []) if t.get("type") == "blob"][:45]
+        paths = [t["path"] for t in tree_data.get("tree", []) if t.get("type") == "blob"][:50]
         if paths:
             parts.append("Repo Files:\n" + "\n".join(f"- {p}" for p in paths))
         for readme_name in ("README.md", "readme.md"):
@@ -94,25 +114,35 @@ def fetch_repo_context(repo_full: str) -> str:
                 raw_url = f"https://raw.githubusercontent.com/{repo_full}/{default_branch}/{readme_name}"
                 parts.append("README Snippet:\n" + _http_get_text(raw_url)[:1200])
                 break
+
+        issue_lower = issue_text.lower()
+        code_exts = (".py", ".ts", ".js", ".sol", ".rs", ".go")
+        candidates = [
+            p for p in paths
+            if p.endswith(code_exts) and (p.lower() in issue_lower or os.path.basename(p).lower() in issue_lower)
+        ]
+        if not candidates:
+            candidates = [p for p in paths if p.endswith(code_exts) and "test" not in p.lower()][:2]
+        for src_path in candidates[:2]:
+            raw_url = f"https://raw.githubusercontent.com/{repo_full}/{default_branch}/{src_path}"
+            parts.append(f"Source File ({src_path}):\n" + _http_get_text(raw_url)[:1500])
     except Exception:
         pass
     return "\n\n".join(parts)
 
 
 def pick_best_bounty(api_key: str, bounties: list[dict], seen_ids: list[str], model: str) -> dict | None:
-    fresh = [b for b in bounties if b["id"] not in seen_ids and b["comments"] <= 6]
-    if not fresh:
-        fresh = [b for b in bounties if b["id"] not in seen_ids]
+    fresh = [b for b in bounties if b["id"] not in seen_ids]
     if not fresh:
         return None
     brief = "\n".join(
         f"- id={b['id']} | repo={b['repo']} | title={b['title']} | comments={b['comments']} | url={b['url']}\n  snippet: {b['body'][:260].replace(chr(10), ' ')}"
-        for b in fresh[:6]
+        for b in fresh[:8]
     )
     prompt = (
-        "You are the CTO & CEO of an elite 12-agent software company aiming to WIN bounties. "
-        "Pick ONE open GitHub bounty that has clear technical requirements, low competition (few comments), "
-        "and high probability of a clean, testable PR win. Return {\"pick_id\": null} only if all are unactionable.\n"
+        "You are the CTO & CEO of an elite 12-agent software company aiming to WIN bounties (including high-competition ones). "
+        "Pick ONE open GitHub bounty with the highest ROI and clear technical specs where superior code quality, "
+        "edge-case coverage, and tests will beat competing submissions. Return {\"pick_id\": null} only if all are unactionable.\n"
         'Respond ONLY with JSON: {"pick_id": "string_or_null", "reason": "1 line"}'
     )
     try:
@@ -179,17 +209,20 @@ def run_autopilot_cycle(api_key: str, model: str = DEFAULT_MODEL, notify_cb=None
         ap["last_run"] = time.strftime("%Y-%m-%d %H:%M:%S")
         save_memory(mem)
 
-        repo_ctx = fetch_repo_context(chosen_bounty["repo"])
+        comp_ctx = fetch_issue_competition(chosen_bounty["repo"], chosen_bounty.get("number"))
+        repo_ctx = fetch_repo_context(chosen_bounty["repo"], chosen_bounty["title"] + "\n" + chosen_bounty["body"])
         mission = (
             f"Top-Tier Bounty Win Execution #{cycle_num}: Solve GitHub issue '{chosen_bounty['title']}' "
             f"in repo {chosen_bounty['repo']} ({chosen_bounty['url']}).\n"
             f"Issue details:\n{chosen_bounty['body']}\n\n"
+            f"{comp_ctx}\n\n"
             f"{repo_ctx}\n\n"
-            "Requirements to WIN this bounty over competitors:\n"
-            "1. Assign CTO/Architect + Backend/SmartContract + Security + QA + TechWriter.\n"
-            "2. Produce clean, idiomatic, edge-case-safe code matching the repo conventions.\n"
-            "3. Include thorough unittest/pytest tests and verify `python3 -m unittest` passes.\n"
-            "4. Write PR_DRAFT.md with exact changes, benchmarks/test output, and maintainer checklist."
+            "Requirements to BEAT ALL COMPETITORS and WIN this bounty:\n"
+            "1. Assign CTO/Architect + Builder (Backend/Frontend/SmartContract) + Security + QA + TechWriter.\n"
+            "2. Address any gaps or maintainer feedback visible in competitor comments.\n"
+            "3. Produce clean, idiomatic, edge-case-safe code matching the real source files.\n"
+            "4. Include thorough unittest/pytest tests and verify `python3 -m unittest` passes.\n"
+            "5. Write PR_DRAFT.md with exact changes, benchmarks/test output, and maintainer checklist."
         )
         mode = "bounty"
     else:
