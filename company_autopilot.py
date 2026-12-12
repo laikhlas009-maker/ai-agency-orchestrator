@@ -10,7 +10,8 @@ import urllib.parse
 import urllib.request
 
 from company_ceo import _parse_json_loose, handle_ceo_message
-from company_workspace import load_memory, save_memory
+from company_workspace import PROJECTS_DIR, list_project_files, load_memory, save_memory
+from github_pr_submitter import submit_bounty_pr
 from orchestrator import DEFAULT_MODEL, chat_completion
 
 
@@ -232,11 +233,32 @@ def run_autopilot_cycle(api_key: str, model: str = DEFAULT_MODEL, notify_cb=None
         mode = "self_ideation"
 
     report = handle_ceo_message(api_key, mission, model=model)
+    pr_status_line = ""
+    if chosen_bounty:
+        m = re.search(r"\(company_data/projects/([^)]+)\)", report)
+        slug = m.group(1) if m else ""
+        if slug:
+            project_dir = os.path.join(PROJECTS_DIR, slug)
+            files = list_project_files(slug)
+            pr_res = submit_bounty_pr(
+                chosen_bounty["repo"],
+                chosen_bounty.get("number"),
+                chosen_bounty["title"],
+                project_dir,
+                files,
+            )
+            if pr_res.get("ok"):
+                pr_status_line = f"Live PR Submitted: {pr_res['pr_url']}\n"
+            elif pr_res.get("skipped"):
+                pr_status_line = "PR Auto-Submit: Skipped (add GITHUB_TOKEN to .env to auto-open PRs)\n"
+            else:
+                pr_status_line = f"PR Auto-Submit Error: {pr_res.get('error', 'unknown')}\n"
+
     header = (
         f"🤖 Autopilot Cycle #{cycle_num} ({'Bounty Hunter' if mode == 'bounty' else 'Self-Ideation'})\n"
     )
     if chosen_bounty:
-        header += f"Target: {chosen_bounty['url']}\n\n"
+        header += f"Target: {chosen_bounty['url']}\n{pr_status_line}\n"
     else:
         header += "\n"
 
