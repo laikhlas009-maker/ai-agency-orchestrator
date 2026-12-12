@@ -19,7 +19,7 @@ GROQ_MODEL_CHAIN = [
     "openai/gpt-oss-20b",
     "qwen/qwen3.8-27b",
     "openai/gpt-oss-120b",
-    "openai/gpt-oss-safeguard-20b",
+    "llama-3.3-70b-versatile",
 ]
 
 # Track per-model cooldown timestamps so exhausted models are skipped immediately.
@@ -177,10 +177,19 @@ def _groq_request(url: str, api_key: str, payload: dict | None = None, timeout: 
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", errors="replace")
             last_error = f"Groq API error {e.code}: {body}"
-            if e.code == 413 and shrink_step < 3:
-                current_payload = _shrink_payload_for_413(current_payload, shrink_step)
-                shrink_step += 1
-                continue
+            if e.code == 413:
+                if shrink_step < 2 and "limit 2000" not in body.lower():
+                    current_payload = _shrink_payload_for_413(current_payload, shrink_step)
+                    shrink_step += 1
+                    continue
+                tried_models.add(model)
+                _MODEL_COOLDOWNS[model] = time.time() + 120.0
+                if _pick_groq_model(preferred, tried_models) is not None:
+                    continue
+                fb_res = _fallback_provider_request(payload, timeout=timeout)
+                if fb_res is not None:
+                    return fb_res
+                raise RuntimeError(last_error) from e
             if e.code == 429:
                 tried_models.add(model)
                 if _is_daily_limit(body):
