@@ -26,7 +26,8 @@ def _gh_headers() -> dict:
 def _http_get_json(url: str, headers: dict | None = None, timeout: int = 15):
     req = urllib.request.Request(url, headers=headers or _gh_headers(), method="GET")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        raw = resp.read().decode("utf-8", errors="replace").strip()
+        return json.loads(raw) if raw else {}
 
 
 def _http_get_text(url: str, timeout: int = 12) -> str:
@@ -187,8 +188,11 @@ def generate_autonomous_mission(api_key: str, mem: dict, model: str) -> str:
         temperature=0.7,
         max_tokens=400,
     )
-    data = _parse_json_loose(res["content"])
-    return data.get("mission") or "Build a self-contained Python CLI crypto price alert and backtest tool with unit tests."
+    try:
+        data = _parse_json_loose(res["content"])
+        return data.get("mission") or "Build a self-contained Python CLI crypto price alert and backtest tool with unit tests."
+    except Exception:
+        return "Build a self-contained Python CLI crypto price alert and backtest tool with unit tests."
 
 
 def run_autopilot_cycle(api_key: str, model: str = DEFAULT_MODEL, notify_cb=None) -> dict:
