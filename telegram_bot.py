@@ -1,15 +1,17 @@
-"""Zero-dependency Telegram Bot for Autonomous AI Company."""
+"""Zero-dependency Telegram Bot for Autonomous AI Company (with Zero-Touch Autopilot)."""
 
 import json
 import os
+import threading
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 from agents import AGENTS, AGENT_MAP
+from company_autopilot import AutopilotDaemon
 from company_ceo import handle_ceo_message
-from company_workspace import list_project_files, load_memory
+from company_workspace import list_project_files, load_memory, save_memory
 from orchestrator import DEFAULT_MODEL, chat_completion
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -33,6 +35,9 @@ BOT_TOKEN = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
 GROQ_KEY = (os.environ.get("GROQ_API_KEY") or "").strip()
 ALLOWED_USER = (os.environ.get("TELEGRAM_ALLOWED_USER_ID") or "").strip()
 CURRENT_MODEL = (os.environ.get("GROQ_MODEL") or DEFAULT_MODEL).strip()
+AUTOPILOT_INTERVAL = int((os.environ.get("AUTOPILOT_INTERVAL_MINUTES") or "60").strip())
+
+DAEMON: AutopilotDaemon | None = None
 
 
 def tg_call(method: str, payload: dict | None = None, timeout: int = 35) -> dict:
@@ -56,11 +61,37 @@ def send_long_message(chat_id: int, text: str) -> None:
         tg_call("sendMessage", {"chat_id": chat_id, "text": chunk})
 
 
+def _get_founder_chat_id() -> int | None:
+    mem = load_memory()
+    cid = mem.get("founder_chat_id")
+    if cid:
+        return int(cid)
+    if ALLOWED_USER.isdigit():
+        return int(ALLOWED_USER)
+    return None
+
+
+def _autopilot_notify(text: str) -> None:
+    cid = _get_founder_chat_id()
+    if not cid:
+        print("[Autopilot] No founder_chat_id yet; skipping Telegram push.")
+        return
+    try:
+        send_long_message(cid, text)
+    except Exception as e:
+        print(f"[Autopilot Notify Error] {e}")
+
+
 def handle_message(chat_id: int, user_id: int, text: str) -> None:
     global CURRENT_MODEL
     if ALLOWED_USER and str(user_id) != ALLOWED_USER:
         send_long_message(chat_id, f"Unauthorized user ID: {user_id}")
         return
+
+    mem = load_memory()
+    if mem.get("founder_chat_id") != chat_id:
+        mem["founder_chat_id"] = chat_id
+        save_memory(mem)
 
     text = text.strip()
     if not text:
@@ -68,11 +99,11 @@ def handle_message(chat_id: int, user_id: int, text: str) -> None:
 
     if text.startswith("/start") or text.startswith("/help"):
         help_msg = (
-            "🏢 Autonomous AI Company (CEO Mode)\n\n"
-            "Just message me like your company CEO. Give any goal or responsibility, "
-            "and I will assign departments, create real code/files in company_data/projects/, "
-            "run verification tests, and report back.\n\n"
-            "Commands:\n"
+            "🏢 Autonomous AI Company (Zero-Touch Autopilot + CEO Mode)\n\n"
+            "Autopilot is ON by default: the company scans GitHub bounties, invents & builds projects, "
+            "runs tests, and pushes updates here automatically.\n\n"
+            "You can also message any directive directly, or use:\n"
+            "/autopilot [status|on|off|run] - Control or trigger autonomous cycle\n"
             "/projects - List active company projects\n"
             "/files <project_slug> - List files built in a project\n"
             "/agents - List all 12 department heads\n"
@@ -83,15 +114,39 @@ def handle_message(chat_id: int, user_id: int, text: str) -> None:
         send_long_message(chat_id, help_msg)
         return
 
+    if text.startswith("/autopilot"):
+        arg = text.split(maxsplit=1)[1].strip().lower() if len(text.split(maxsplit=1)) > 1 else "status"
+        if not DAEMON:
+            send_long_message(chat_id, "Autopilot daemon not initialized.")
+            return
+        if arg == "on":
+            DAEMON.enabled = True
+            send_long_message(chat_id, "✅ Autopilot enabled.")
+        elif arg == "off":
+            DAEMON.enabled = False
+            send_long_message(chat_id, "⏸️ Autopilot paused.")
+        elif arg == "run":
+            send_long_message(chat_id, "🚀 Triggering autonomous cycle now...")
+            threading.Thread(target=DAEMON.trigger_now, daemon=True).start()
+        else:
+            ap = load_memory().get("autopilot", {})
+            send_long_message(
+                chat_id,
+                f"🤖 Autopilot: {'ON' if DAEMON.enabled else 'PAUSED'}\n"
+                f"Interval: {AUTOPILOT_INTERVAL} min\n"
+                f"Cycles completed: {ap.get('cycle_count', 0)}\n"
+                f"Last run: {ap.get('last_run') or 'pending'}",
+            )
+        return
+
     if text.startswith("/myid"):
         send_long_message(chat_id, f"Your Telegram User ID: {user_id}")
         return
 
     if text.startswith("/projects"):
-        mem = load_memory()
-        projs = mem.get("projects", {})
+        projs = load_memory().get("projects", {})
         if not projs:
-            send_long_message(chat_id, "No projects yet. Send me a mission to start one!")
+            send_long_message(chat_id, "No projects yet. Autopilot will start building shortly!")
             return
         lines = [
             f"📁 {slug} — {p.get('title')} ({len(p.get('files', []))} files, updated {p.get('updated_at')})"
@@ -120,6 +175,8 @@ def handle_message(chat_id: int, user_id: int, text: str) -> None:
             send_long_message(chat_id, f"Current model: {CURRENT_MODEL}\nUsage: /model openai/gpt-oss-20b")
             return
         CURRENT_MODEL = parts[1].strip()
+        if DAEMON:
+            DAEMON.model = CURRENT_MODEL
         send_long_message(chat_id, f"Switched model to: {CURRENT_MODEL}")
         return
 
@@ -158,12 +215,21 @@ def handle_message(chat_id: int, user_id: int, text: str) -> None:
 
 
 def main() -> None:
+    global DAEMON
     if not BOT_TOKEN:
         raise SystemExit("Missing TELEGRAM_BOT_TOKEN in .env")
     if not GROQ_KEY:
         raise SystemExit("Missing GROQ_API_KEY in .env")
 
-    print("Autonomous AI Company Telegram Bot is running...")
+    DAEMON = AutopilotDaemon(
+        api_key=GROQ_KEY,
+        model=CURRENT_MODEL,
+        interval_minutes=AUTOPILOT_INTERVAL,
+        notify_cb=_autopilot_notify,
+    )
+    DAEMON.start()
+    print(f"Autonomous AI Company Bot + Autopilot running (interval={AUTOPILOT_INTERVAL}m, enabled={DAEMON.enabled})...")
+
     offset = 0
     while True:
         try:
