@@ -99,6 +99,10 @@ def fetch_open_bounties(limit: int = 10) -> list[dict]:
                     "answer 1 linked question",
                     "answer 3 linked question",
                     "[question]",
+                    "screenshot of each",
+                    "shows a screenshot",
+                    "screen recording",
+                    "record a video",
                 )
                 if any(p in title_l or p in body_l for p in skip_phrases):
                     continue
@@ -181,8 +185,47 @@ def fetch_repo_context(repo_full: str, issue_text: str = "") -> str:
     return "\n\n".join(parts)
 
 
+def is_bounty_claimed(repo_full: str, issue_number: int | None) -> bool:
+    """Return True if another contributor already claimed the bounty in comments."""
+    if not repo_full or not issue_number:
+        return False
+    owner_l = repo_full.split("/")[0].lower()
+    claim_phrases = (
+        "taking this bounty",
+        "i am taking",
+        "i'm taking",
+        "i will take",
+        "i'll take",
+        "claiming this",
+        "/claim",
+        "working on this",
+        "assigned to me",
+    )
+    try:
+        comments = _http_get_json(
+            f"https://api.github.com/repos/{repo_full}/issues/{issue_number}/comments?per_page=15"
+        )
+        if not isinstance(comments, list):
+            return False
+        for c in comments:
+            user_l = ((c.get("user") or {}).get("login") or "").lower()
+            if user_l == owner_l or user_l.endswith("[bot]"):
+                continue
+            body_l = (c.get("body") or "").lower()
+            if any(p in body_l for p in claim_phrases):
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def pick_best_bounty(api_key: str, bounties: list[dict], seen_ids: list[str], model: str) -> dict | None:
-    fresh = [b for b in bounties if b["id"] not in seen_ids]
+    candidates = [b for b in bounties if b["id"] not in seen_ids]
+    fresh = []
+    for b in candidates[:12]:
+        if b.get("comments", 0) > 0 and is_bounty_claimed(b["repo"], b.get("number")):
+            continue
+        fresh.append(b)
     if not fresh:
         return None
     brief = "\n".join(
