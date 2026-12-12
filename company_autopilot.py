@@ -39,11 +39,13 @@ def _http_get_text(url: str, timeout: int = 12) -> str:
 def fetch_open_bounties(limit: int = 10) -> list[dict]:
     """Fetch recent open bounty issues from GitHub (both low and high competition)."""
     queries = [
+        'language:python label:bounty state:open is:issue no:assignee',
+        'language:typescript label:bounty state:open is:issue no:assignee',
         'label:"💎 Bounty" state:open is:issue no:assignee',
         'label:bounty state:open is:issue no:assignee',
-        'label:algora state:open is:issue no:assignee',
     ]
     seen_urls = set()
+    repo_counts = {}
     results = []
 
     for q in queries:
@@ -100,9 +102,12 @@ def fetch_open_bounties(limit: int = 10) -> list[dict]:
                 )
                 if any(p in title_l or p in body_l for p in skip_phrases):
                     continue
-                seen_urls.add(html_url)
                 repo_api = item.get("repository_url", "")
                 repo_full = repo_api.replace("https://api.github.com/repos/", "")
+                if repo_counts.get(repo_full_check, 0) >= 2:
+                    continue
+                repo_counts[repo_full_check] = repo_counts.get(repo_full_check, 0) + 1
+                seen_urls.add(html_url)
                 comments = int(item.get("comments", 0))
                 results.append(
                     {
@@ -182,7 +187,7 @@ def pick_best_bounty(api_key: str, bounties: list[dict], seen_ids: list[str], mo
         return None
     brief = "\n".join(
         f"- id={b['id']} | repo={b['repo']} | title={b['title']} | comments={b['comments']} | url={b['url']}\n  snippet: {b['body'][:260].replace(chr(10), ' ')}"
-        for b in fresh[:8]
+        for b in fresh[:12]
     )
     prompt = (
         "You are the CTO & CEO of an elite 12-agent software company aiming to WIN code bounties via GitHub Pull Requests. "
@@ -253,10 +258,8 @@ def run_autopilot_cycle(api_key: str, model: str = DEFAULT_MODEL, notify_cb=None
     cycle_num = ap["cycle_count"]
     save_memory(mem)
 
-    chosen_bounty = None
-    if cycle_num % 2 == 1:
-        bounties = fetch_open_bounties(limit=10)
-        chosen_bounty = pick_best_bounty(api_key, bounties, ap.get("seen_bounties", []), model)
+    bounties = fetch_open_bounties(limit=16)
+    chosen_bounty = pick_best_bounty(api_key, bounties, ap.get("seen_bounties", []), model)
 
     if chosen_bounty:
         ap.setdefault("seen_bounties", []).append(chosen_bounty["id"])
