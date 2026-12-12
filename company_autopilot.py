@@ -39,9 +39,9 @@ def _http_get_text(url: str, timeout: int = 12) -> str:
 def fetch_open_bounties(limit: int = 10) -> list[dict]:
     """Fetch recent open bounty issues from GitHub (both low and high competition)."""
     queries = [
-        '"algora.io/bounties" state:open is:issue no:assignee',
         'label:"💎 Bounty" state:open is:issue no:assignee',
-        "label:bounty state:open is:issue no:assignee",
+        'label:bounty state:open is:issue no:assignee',
+        'label:algora state:open is:issue no:assignee',
     ]
     seen_urls = set()
     results = []
@@ -64,8 +64,23 @@ def fetch_open_bounties(limit: int = 10) -> list[dict]:
                 repo_full_check = repo_api.replace("https://api.github.com/repos/", "").lower()
                 skip_repos = (
                     "relayhop/sn-monetization-runtime",
+                    "ikalus1988/misakanet",
+                    "oven-sh/bun",
                 )
                 if any(sr in repo_full_check for sr in skip_repos):
+                    continue
+                comments = int(item.get("comments", 0))
+                if comments > 25:
+                    continue
+                label_names = " ".join((l.get("name") or "").lower() for l in item.get("labels", []))
+                has_bounty_signal = (
+                    "bounty" in label_names
+                    or "algora" in label_names
+                    or "reward" in label_names
+                    or "algora.io/bounties" in body_l
+                    or "[bounty]" in title_l
+                )
+                if not has_bounty_signal:
                     continue
                 skip_phrases = (
                     "[radar]",
@@ -171,9 +186,10 @@ def pick_best_bounty(api_key: str, bounties: list[dict], seen_ids: list[str], mo
     )
     prompt = (
         "You are the CTO & CEO of an elite 12-agent software company aiming to WIN code bounties via GitHub Pull Requests. "
-        "NEVER pick Q&A/FAQ/comment-only issues, automated radar/bot alert issues (e.g. [radar], SN open bounty), or issues that say no PR is needed. "
-        "Pick ONE open GitHub bounty with the highest ROI and clear technical specs where superior code quality, "
-        "edge-case coverage, and tests will beat competing submissions. Return {\"pick_id\": null} only if all are unactionable.\n"
+        "NEVER pick Q&A/FAQ/comment-only issues, automated radar/bot alert issues (e.g. [radar], SN open bounty), issues that say no PR is needed, "
+        "or massive architectural/runtime features (e.g. adding HTTP/3 or WebTransport to a compiler/runtime) that would require mocking or stubbing core functionality. "
+        "Pick ONE concrete, self-contained open GitHub bounty with clear technical specs where a real, complete, tested implementation (not a stub or mock) "
+        "can win in one PR. Return {\"pick_id\": null} if none qualify.\n"
         'Respond ONLY with JSON: {"pick_id": "string_or_null", "reason": "1 line"}'
     )
     try:
@@ -283,19 +299,35 @@ def run_autopilot_cycle(api_key: str, model: str = DEFAULT_MODEL, notify_cb=None
         if slug:
             project_dir = os.path.join(PROJECTS_DIR, slug)
             files = list_project_files(slug)
-            pr_res = submit_bounty_pr(
-                chosen_bounty["repo"],
-                chosen_bounty.get("number"),
-                chosen_bounty["title"],
-                project_dir,
-                files,
+            stub_markers = (
+                "mocked over",
+                "replace stubs with real",
+                "minimal http/3",
+                "stub implementation",
+                "api stub",
+                "placeholder implementation",
             )
-            if pr_res.get("ok"):
-                pr_status_line = f"Live PR Submitted: {pr_res['pr_url']}\n"
-            elif pr_res.get("skipped"):
-                pr_status_line = "PR Auto-Submit: Skipped (add GITHUB_TOKEN to .env to auto-open PRs)\n"
+            code_files = [
+                fn for fn in files
+                if fn.endswith((".py", ".ts", ".js", ".go", ".rs", ".sol")) and not fn.startswith("test")
+            ]
+            report_l = report.lower()
+            if (not code_files) or any(m in report_l for m in stub_markers):
+                pr_status_line = "PR Auto-Submit: Blocked (solution is a stub/mock or missing real code files)\n"
             else:
-                pr_status_line = f"PR Auto-Submit Error: {pr_res.get('error', 'unknown')}\n"
+                pr_res = submit_bounty_pr(
+                    chosen_bounty["repo"],
+                    chosen_bounty.get("number"),
+                    chosen_bounty["title"],
+                    project_dir,
+                    files,
+                )
+                if pr_res.get("ok"):
+                    pr_status_line = f"Live PR Submitted: {pr_res['pr_url']}\n"
+                elif pr_res.get("skipped"):
+                    pr_status_line = "PR Auto-Submit: Skipped (add GITHUB_TOKEN to .env to auto-open PRs)\n"
+                else:
+                    pr_status_line = f"PR Auto-Submit Error: {pr_res.get('error', 'unknown')}\n"
 
     header = (
         f"🤖 Autopilot Cycle #{cycle_num} ({'Bounty Hunter' if mode == 'bounty' else 'Self-Ideation'})\n"
