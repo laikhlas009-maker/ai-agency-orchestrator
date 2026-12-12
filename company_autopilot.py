@@ -57,6 +57,19 @@ def fetch_open_bounties(limit: int = 10) -> list[dict]:
                 html_url = item.get("html_url", "")
                 if not html_url or html_url in seen_urls:
                     continue
+                title_l = (item.get("title") or "").lower()
+                body_l = (item.get("body") or "").lower()
+                skip_phrases = (
+                    "no pull request is needed",
+                    "no pr is needed",
+                    "posted as a comment on each question",
+                    "answer 2 linked question",
+                    "answer 1 linked question",
+                    "answer 3 linked question",
+                    "[question]",
+                )
+                if any(p in title_l or p in body_l for p in skip_phrases):
+                    continue
                 seen_urls.add(html_url)
                 repo_api = item.get("repository_url", "")
                 repo_full = repo_api.replace("https://api.github.com/repos/", "")
@@ -142,7 +155,7 @@ def pick_best_bounty(api_key: str, bounties: list[dict], seen_ids: list[str], mo
         for b in fresh[:8]
     )
     prompt = (
-        "You are the CTO & CEO of an elite 12-agent software company aiming to WIN bounties (including high-competition ones). "
+        "You are the CTO & CEO of an elite 12-agent software company aiming to WIN code bounties via GitHub Pull Requests. ""NEVER pick Q&A/FAQ/comment-only issues or issues that say no PR is needed. "
         "Pick ONE open GitHub bounty with the highest ROI and clear technical specs where superior code quality, "
         "edge-case coverage, and tests will beat competing submissions. Return {\"pick_id\": null} only if all are unactionable.\n"
         'Respond ONLY with JSON: {"pick_id": "string_or_null", "reason": "1 line"}'
@@ -236,7 +249,12 @@ def run_autopilot_cycle(api_key: str, model: str = DEFAULT_MODEL, notify_cb=None
         mission = generate_autonomous_mission(api_key, mem, model)
         mode = "self_ideation"
 
-    report = handle_ceo_message(api_key, mission, model=model)
+    forced_slug = None
+    if chosen_bounty:
+        repo_part = re.sub(r"[^a-z0-9]+", "-", chosen_bounty.get("repo", "bounty").lower()).strip("-")
+        num_part = chosen_bounty.get("number") or cycle_num
+        forced_slug = f"bounty-{repo_part[:28]}-{num_part}-{cycle_num}"
+    report = handle_ceo_message(api_key, mission, model=model, project_slug=forced_slug)
     pr_status_line = ""
     if chosen_bounty:
         m = re.search(r"\(company_data/projects/([^)]+)\)", report)
