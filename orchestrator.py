@@ -26,6 +26,27 @@ def _parse_retry_wait(body: str, headers, attempt: int) -> float:
     return min(60.0, 5.0 * (attempt + 1))
 
 
+def _shrink_payload_for_413(payload: dict, shrink_step: int) -> dict:
+    char_limits = [10000, 6000, 3500]
+    token_caps = [1536, 1024, 768]
+    idx = min(shrink_step, len(char_limits) - 1)
+    max_chars = char_limits[idx]
+    max_tok = token_caps[idx]
+
+    new_msgs = []
+    for m in payload.get("messages", []):
+        content = m.get("content", "")
+        if isinstance(content, str) and len(content) > max_chars:
+            half = max_chars // 2
+            content = content[:half] + "\n\n[...truncated for token budget...]\n\n" + content[-half:]
+        new_msgs.append({**m, "content": content})
+
+    updated = {**payload, "messages": new_msgs}
+    if "max_tokens" in updated:
+        updated["max_tokens"] = min(int(updated["max_tokens"]), max_tok)
+    return updated
+
+
 def _groq_request(url: str, api_key: str, payload: dict | None = None, timeout: int = 60) -> dict:
     headers = {
         "Authorization": f"Bearer {api_key}",
@@ -33,6 +54,7 @@ def _groq_request(url: str, api_key: str, payload: dict | None = None, timeout: 
         "User-Agent": "ai-agency-orchestrator/1.0",
     }
     tried_fallback = False
+    shrink_step = 0
     for attempt in range(8):
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data else "GET")
@@ -41,6 +63,10 @@ def _groq_request(url: str, api_key: str, payload: dict | None = None, timeout: 
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", errors="replace")
+            if e.code == 413 and payload and shrink_step < 3:
+                payload = _shrink_payload_for_413(payload, shrink_step)
+                shrink_step += 1
+                continue
             if e.code == 429 and attempt < 7:
                 if payload and not tried_fallback and payload.get("model") != FALLBACK_MODEL:
                     tried_fallback = True
@@ -76,7 +102,7 @@ def chat_completion(
     res = _groq_request(GROQ_CHAT_URL, api_key, payload)
     choice = (res["choices"][0]["message"].get("content") or "").strip()
     if not choice:
-        payload["max_tokens"] = max(max_tokens * 2, 3072)
+        payload["max_tokens"] = min(max(max_tokens * 2, 2048), 2560)
         res = _groq_request(GROQ_CHAT_URL, api_key, payload)
         choice = (res["choices"][0]["message"].get("content") or "").strip()
     usage = res.get("usage", {})
@@ -209,3 +235,4 @@ def orchestrate(
         "total_ms": total_ms,
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
+
