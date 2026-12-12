@@ -1,4 +1,4 @@
-"""Zero-Touch Autonomous Company Autopilot (Bounty Hunter + Self-Ideation Loop)."""
+"""Zero-Touch Autonomous Company Autopilot (Bounty Hunter + Repo Context + Self-Ideation)."""
 
 import json
 import os
@@ -8,38 +8,39 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from agents import AGENT_MAP
 from company_ceo import _parse_json_loose, handle_ceo_message
-from company_workspace import (
-    list_project_files,
-    load_memory,
-    run_project_command,
-    save_memory,
-    slugify,
-    write_project_file,
-)
+from company_workspace import load_memory, save_memory
 from orchestrator import DEFAULT_MODEL, chat_completion
 
 
+def _gh_headers() -> dict:
+    gh_token = (os.environ.get("GITHUB_TOKEN") or "").strip()
+    h = {"User-Agent": "ai-agency-orchestrator/1.0", "Accept": "application/vnd.github+json"}
+    if gh_token:
+        h["Authorization"] = f"Bearer {gh_token}"
+    return h
+
+
 def _http_get_json(url: str, headers: dict | None = None, timeout: int = 15) -> dict:
-    req_headers = {"User-Agent": "ai-agency-orchestrator/1.0", "Accept": "application/vnd.github+json"}
-    if headers:
-        req_headers.update(headers)
-    req = urllib.request.Request(url, headers=req_headers, method="GET")
+    req = urllib.request.Request(url, headers=headers or _gh_headers(), method="GET")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def fetch_open_bounties(limit: int = 8) -> list[dict]:
-    """Fetch recent open bounty issues from GitHub (Algora / bounty labels)."""
+def _http_get_text(url: str, timeout: int = 12) -> str:
+    req = urllib.request.Request(url, headers={"User-Agent": "ai-agency-orchestrator/1.0"}, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def fetch_open_bounties(limit: int = 10) -> list[dict]:
+    """Fetch recent open, low-competition bounty issues from GitHub."""
     queries = [
         "label:bounty state:open is:issue no:assignee",
         '"algora.io/bounties" state:open is:issue',
     ]
     seen_urls = set()
     results = []
-    gh_token = (os.environ.get("GITHUB_TOKEN") or "").strip()
-    headers = {"Authorization": f"Bearer {gh_token}"} if gh_token else {}
 
     for q in queries:
         try:
@@ -48,7 +49,7 @@ def fetch_open_bounties(limit: int = 8) -> list[dict]:
                 + urllib.parse.quote(q)
                 + f"&sort=updated&order=desc&per_page={limit}"
             )
-            data = _http_get_json(url, headers=headers)
+            data = _http_get_json(url)
             for item in data.get("items", []):
                 html_url = item.get("html_url", "")
                 if not html_url or html_url in seen_urls:
@@ -56,6 +57,7 @@ def fetch_open_bounties(limit: int = 8) -> list[dict]:
                 seen_urls.add(html_url)
                 repo_api = item.get("repository_url", "")
                 repo_full = repo_api.replace("https://api.github.com/repos/", "")
+                comments = int(item.get("comments", 0))
                 results.append(
                     {
                         "id": str(item.get("id")),
@@ -63,27 +65,54 @@ def fetch_open_bounties(limit: int = 8) -> list[dict]:
                         "repo": repo_full,
                         "title": item.get("title", ""),
                         "url": html_url,
-                        "body": (item.get("body") or "")[:1200],
-                        "comments": item.get("comments", 0),
+                        "body": (item.get("body") or "")[:1600],
+                        "comments": comments,
                     }
                 )
         except Exception:
             continue
+    results.sort(key=lambda b: b["comments"])
     return results[:limit]
 
 
+def fetch_repo_context(repo_full: str) -> str:
+    """Fetch real repo tree + README snippet so agents code against the actual codebase."""
+    if not repo_full or "/" not in repo_full:
+        return ""
+    parts = []
+    try:
+        repo_meta = _http_get_json(f"https://api.github.com/repos/{repo_full}")
+        default_branch = repo_meta.get("default_branch", "main")
+        tree_data = _http_get_json(
+            f"https://api.github.com/repos/{repo_full}/git/trees/{default_branch}?recursive=1"
+        )
+        paths = [t["path"] for t in tree_data.get("tree", []) if t.get("type") == "blob"][:45]
+        if paths:
+            parts.append("Repo Files:\n" + "\n".join(f"- {p}" for p in paths))
+        for readme_name in ("README.md", "readme.md"):
+            if readme_name in paths:
+                raw_url = f"https://raw.githubusercontent.com/{repo_full}/{default_branch}/{readme_name}"
+                parts.append("README Snippet:\n" + _http_get_text(raw_url)[:1200])
+                break
+    except Exception:
+        pass
+    return "\n\n".join(parts)
+
+
 def pick_best_bounty(api_key: str, bounties: list[dict], seen_ids: list[str], model: str) -> dict | None:
-    fresh = [b for b in bounties if b["id"] not in seen_ids]
+    fresh = [b for b in bounties if b["id"] not in seen_ids and b["comments"] <= 6]
+    if not fresh:
+        fresh = [b for b in bounties if b["id"] not in seen_ids]
     if not fresh:
         return None
     brief = "\n".join(
-        f"- id={b['id']} | repo={b['repo']} | title={b['title']} | comments={b['comments']} | url={b['url']}\n  snippet: {b['body'][:220].replace(chr(10), ' ')}"
+        f"- id={b['id']} | repo={b['repo']} | title={b['title']} | comments={b['comments']} | url={b['url']}\n  snippet: {b['body'][:260].replace(chr(10), ' ')}"
         for b in fresh[:6]
     )
     prompt = (
-        "You are the CTO & CEO of an autonomous AI software company. "
-        "Pick ONE open GitHub bounty that is realistic to solve cleanly with code/tests, "
-        "or return {\"pick_id\": null} if none are clear/actionable.\n"
+        "You are the CTO & CEO of an elite 12-agent software company aiming to WIN bounties. "
+        "Pick ONE open GitHub bounty that has clear technical requirements, low competition (few comments), "
+        "and high probability of a clean, testable PR win. Return {\"pick_id\": null} only if all are unactionable.\n"
         'Respond ONLY with JSON: {"pick_id": "string_or_null", "reason": "1 line"}'
     )
     try:
@@ -118,7 +147,7 @@ def generate_autonomous_mission(api_key: str, mem: dict, model: str) -> str:
         "Invent ONE concrete, self-contained mission for your engineering & quant teams right now "
         "(for example: a Base/EVM gas & arbitrage monitor, a GitHub bounty scanner CLI, a crypto backtester, "
         "or an API microservice). Avoid duplicating existing projects.\n"
-        "Respond ONLY with JSON: {\"mission\": \"clear 2-3 sentence build instruction\", \"idea_title\": \"Short Title\"}"
+        'Respond ONLY with JSON: {"mission": "clear 2-3 sentence build instruction", "idea_title": "Short Title"}'
     )
     res = chat_completion(
         api_key,
@@ -141,7 +170,7 @@ def run_autopilot_cycle(api_key: str, model: str = DEFAULT_MODEL, notify_cb=None
 
     chosen_bounty = None
     if cycle_num % 2 == 1:
-        bounties = fetch_open_bounties(limit=8)
+        bounties = fetch_open_bounties(limit=10)
         chosen_bounty = pick_best_bounty(api_key, bounties, ap.get("seen_bounties", []), model)
 
     if chosen_bounty:
@@ -150,12 +179,17 @@ def run_autopilot_cycle(api_key: str, model: str = DEFAULT_MODEL, notify_cb=None
         ap["last_run"] = time.strftime("%Y-%m-%d %H:%M:%S")
         save_memory(mem)
 
+        repo_ctx = fetch_repo_context(chosen_bounty["repo"])
         mission = (
-            f"Autonomous Bounty Execution #{cycle_num}: Solve GitHub issue '{chosen_bounty['title']}' "
+            f"Top-Tier Bounty Win Execution #{cycle_num}: Solve GitHub issue '{chosen_bounty['title']}' "
             f"in repo {chosen_bounty['repo']} ({chosen_bounty['url']}).\n"
-            f"Issue details:\n{chosen_bounty['body'][:800]}\n\n"
-            "Create a clean solution, reproduction/unit tests, and a PR_DRAFT.md explaining the fix in the project workspace, "
-            "and run tests to verify."
+            f"Issue details:\n{chosen_bounty['body']}\n\n"
+            f"{repo_ctx}\n\n"
+            "Requirements to WIN this bounty over competitors:\n"
+            "1. Assign CTO/Architect + Backend/SmartContract + Security + QA + TechWriter.\n"
+            "2. Produce clean, idiomatic, edge-case-safe code matching the repo conventions.\n"
+            "3. Include thorough unittest/pytest tests and verify `python3 -m unittest` passes.\n"
+            "4. Write PR_DRAFT.md with exact changes, benchmarks/test output, and maintainer checklist."
         )
         mode = "bounty"
     else:
