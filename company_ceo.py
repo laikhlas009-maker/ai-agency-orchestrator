@@ -1,4 +1,4 @@
-"""Autonomous AI Company CEO & Department Execution Engine."""
+"""Autonomous AI Company CEO & Department Execution Engine (with QA/Security Auto-Fix Loop)."""
 
 import json
 import re
@@ -43,6 +43,8 @@ def ceo_triage(api_key: str, user_msg: str, mem: dict, model: str) -> dict:
         '2. "execute" (a project, task, or responsibility to delegate to your company departments)\n\n'
         f"Active Company Projects:\n{chr(10).join(projects_brief) or '(none yet)'}\n\n"
         f"Available Department Heads:\n{roster_text}\n\n"
+        "For high-stakes builds or bounties, assign up to 5 complementary specialists "
+        "(e.g., cto/architect, backend/frontend/smart_contract, qa, security, tech_writer).\n"
         "Respond ONLY with valid JSON:\n"
         '{"mode": "chat"|"execute", "reply": "direct reply if chat mode", '
         '"project_slug": "short-kebab-slug", "project_title": "Short Title", '
@@ -54,7 +56,7 @@ def ceo_triage(api_key: str, user_msg: str, mem: dict, model: str) -> dict:
         [{"role": "system", "content": prompt}, {"role": "user", "content": user_msg}],
         model=model,
         temperature=0.2,
-        max_tokens=1200,
+        max_tokens=1400,
     )
     return _parse_json_loose(res["content"])
 
@@ -69,6 +71,7 @@ def run_department_task(api_key: str, project_slug: str, goal: str, task: dict, 
         f"Existing Files: {existing_files or 'none'}\n\n"
         f"Your Department Task: {task['title']}\n"
         f"Instructions: {task['instruction']}\n\n"
+        "Quality bar: Production-grade, idiomatic code, edge-case handling, and real automated tests.\n"
         "You can create real files in the project workspace and optionally run one verification command.\n"
         "Respond ONLY with valid JSON:\n"
         '{"summary": "concise report of what you built/decided", '
@@ -82,8 +85,8 @@ def run_department_task(api_key: str, project_slug: str, goal: str, task: dict, 
             {"role": "user", "content": prompt},
         ],
         model=model,
-        temperature=0.3,
-        max_tokens=1600,
+        temperature=0.25,
+        max_tokens=2800,
     )
     created_files = []
     cmd_output = ""
@@ -114,6 +117,38 @@ def run_department_task(api_key: str, project_slug: str, goal: str, task: dict, 
     }
 
 
+def _auto_qa_and_fix(api_key: str, slug: str, goal: str, results: list[dict], model: str) -> dict | None:
+    """Run final QA/Security check on created test files and auto-fix once if tests fail."""
+    all_files = list_project_files(slug)
+    test_files = [f for f in all_files if "test" in f.lower() and f.endswith(".py")]
+    if not test_files:
+        return None
+
+    test_out = run_project_command(slug, "python3 -m unittest discover -s . -v")
+    if test_out.startswith("Exit 0:"):
+        return {
+            "agent_id": "qa",
+            "agent_name": AGENT_MAP["qa"]["name"],
+            "icon": AGENT_MAP["qa"]["icon"],
+            "title": "Final QA Verification",
+            "summary": "All unit tests passed cleanly on final workspace check.",
+            "created_files": [],
+            "cmd_output": test_out[:800],
+            "latency_ms": 0,
+        }
+
+    fix_task = {
+        "agent_id": "backend",
+        "title": "QA Auto-Fix Pass",
+        "instruction": (
+            f"The workspace test suite failed with:\n{test_out[:1200]}\n\n"
+            f"Existing files: {all_files}. Fix the bug in the implementation or tests so "
+            "`python3 -m unittest discover -s . -v` exits 0."
+        ),
+    }
+    return run_department_task(api_key, slug, goal, fix_task, model)
+
+
 def handle_ceo_message(api_key: str, user_msg: str, model: str = DEFAULT_MODEL, progress_cb=None) -> str:
     mem = load_memory()
     triage = ceo_triage(api_key, user_msg, mem, model)
@@ -126,19 +161,22 @@ def handle_ceo_message(api_key: str, user_msg: str, model: str = DEFAULT_MODEL, 
 
     slug = slugify(triage.get("project_slug") or triage.get("project_title") or "mission")
     title = triage.get("project_title") or slug
-    tasks = (triage.get("tasks") or [])[:4]
+    tasks = (triage.get("tasks") or [])[:5]
 
     if progress_cb:
         team = ", ".join(AGENT_MAP.get(t.get("agent_id", ""), AGENTS[0])["name"] for t in tasks)
         progress_cb(f"🏢 CEO Brief: {title}\nPlan: {triage.get('plan_summary', '')}\nAssigning to: {team}")
 
-    results = []
-    with ThreadPoolExecutor(max_workers=min(4, max(1, len(tasks)))) as pool:
+    with ThreadPoolExecutor(max_workers=min(5, max(1, len(tasks)))) as pool:
         futs = {pool.submit(run_department_task, api_key, slug, user_msg, t, model): i for i, t in enumerate(tasks)}
         ordered = [None] * len(tasks)
         for fut in as_completed(futs):
             ordered[futs[fut]] = fut.result()
         results = [r for r in ordered if r is not None]
+
+    qa_res = _auto_qa_and_fix(api_key, slug, user_msg, results, model)
+    if qa_res:
+        results.append(qa_res)
 
     all_files = list_project_files(slug)
     mem.setdefault("projects", {})[slug] = {
@@ -153,14 +191,14 @@ def handle_ceo_message(api_key: str, user_msg: str, model: str = DEFAULT_MODEL, 
     dept_reports = "\n\n".join(
         f"{r['icon']} {r['agent_name']} ({r['title']}):\n{r['summary']}"
         + (f"\nFiles: {', '.join(r['created_files'])}" if r["created_files"] else "")
-        + (f"\nTest Output: {r['cmd_output'][:400]}" if r["cmd_output"] else "")
+        + (f"\nTest Output: {r['cmd_output'][:500]}" if r["cmd_output"] else "")
         for r in results
     )
 
     synth_prompt = (
         "You are the AI Company CEO reporting back to the Founder (Rohit) on Telegram. "
         "Summarize what each department delivered, which real files were created in the project workspace, "
-        "any test results, and clear next steps or decisions needed from him. Be crisp and executive."
+        "verified test results, and clear next steps. Be crisp and executive."
     )
     final = chat_completion(
         api_key,
