@@ -167,7 +167,7 @@ def handle_ceo_message(api_key: str, user_msg: str, model: str = DEFAULT_MODEL, 
         team = ", ".join(AGENT_MAP.get(t.get("agent_id", ""), AGENTS[0])["name"] for t in tasks)
         progress_cb(f"🏢 CEO Brief: {title}\nPlan: {triage.get('plan_summary', '')}\nAssigning to: {team}")
 
-    with ThreadPoolExecutor(max_workers=min(5, max(1, len(tasks)))) as pool:
+    with ThreadPoolExecutor(max_workers=min(2, max(1, len(tasks)))) as pool:
         futs = {pool.submit(run_department_task, api_key, slug, user_msg, t, model): i for i, t in enumerate(tasks)}
         ordered = [None] * len(tasks)
         for fut in as_completed(futs):
