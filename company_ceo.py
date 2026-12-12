@@ -163,7 +163,7 @@ def _auto_qa_and_fix(api_key: str, slug: str, goal: str, results: list[dict], mo
     return run_department_task(api_key, slug, goal, fix_task, model)
 
 
-def handle_ceo_message(api_key: str, user_msg: str, model: str = DEFAULT_MODEL, progress_cb=None) -> str:
+def handle_ceo_message(api_key: str, user_msg: str, model: str = DEFAULT_MODEL, progress_cb=None, project_slug: str | None = None) -> str:
     mem = load_memory()
     triage = ceo_triage(api_key, user_msg, mem, model)
 
@@ -173,7 +173,7 @@ def handle_ceo_message(api_key: str, user_msg: str, model: str = DEFAULT_MODEL, 
         save_memory(mem)
         return triage.get("reply") or "Ready, Boss. Tell me what you want the company to build or run."
 
-    slug = slugify(triage.get("project_slug") or triage.get("project_title") or "mission")
+    slug = slugify(project_slug or triage.get("project_slug") or triage.get("project_title") or "mission")
     title = triage.get("project_title") or slug
     tasks = (triage.get("tasks") or [])[:5]
 
