@@ -39,8 +39,9 @@ def _http_get_text(url: str, timeout: int = 12) -> str:
 def fetch_open_bounties(limit: int = 10) -> list[dict]:
     """Fetch recent open bounty issues from GitHub (both low and high competition)."""
     queries = [
+        '"algora.io/bounties" state:open is:issue no:assignee',
+        'label:"💎 Bounty" state:open is:issue no:assignee',
         "label:bounty state:open is:issue no:assignee",
-        '"algora.io/bounties" state:open is:issue',
     ]
     seen_urls = set()
     results = []
@@ -59,7 +60,21 @@ def fetch_open_bounties(limit: int = 10) -> list[dict]:
                     continue
                 title_l = (item.get("title") or "").lower()
                 body_l = (item.get("body") or "").lower()
+                repo_api = item.get("repository_url", "")
+                repo_full_check = repo_api.replace("https://api.github.com/repos/", "").lower()
+                skip_repos = (
+                    "relayhop/sn-monetization-runtime",
+                )
+                if any(sr in repo_full_check for sr in skip_repos):
+                    continue
                 skip_phrases = (
+                    "[radar]",
+                    "[alert]",
+                    "[bot]",
+                    "[digest]",
+                    "sn open bounty",
+                    "open_bounty",
+                    "new bounty detected",
                     "no pull request is needed",
                     "no pr is needed",
                     "posted as a comment on each question",
@@ -155,7 +170,8 @@ def pick_best_bounty(api_key: str, bounties: list[dict], seen_ids: list[str], mo
         for b in fresh[:8]
     )
     prompt = (
-        "You are the CTO & CEO of an elite 12-agent software company aiming to WIN code bounties via GitHub Pull Requests. ""NEVER pick Q&A/FAQ/comment-only issues or issues that say no PR is needed. "
+        "You are the CTO & CEO of an elite 12-agent software company aiming to WIN code bounties via GitHub Pull Requests. "
+        "NEVER pick Q&A/FAQ/comment-only issues, automated radar/bot alert issues (e.g. [radar], SN open bounty), or issues that say no PR is needed. "
         "Pick ONE open GitHub bounty with the highest ROI and clear technical specs where superior code quality, "
         "edge-case coverage, and tests will beat competing submissions. Return {\"pick_id\": null} only if all are unactionable.\n"
         'Respond ONLY with JSON: {"pick_id": "string_or_null", "reason": "1 line"}'
@@ -169,7 +185,12 @@ def pick_best_bounty(api_key: str, bounties: list[dict], seen_ids: list[str], mo
             max_tokens=300,
         )
         data = _parse_json_loose(res["content"])
-        pick_id = str(data.get("pick_id") or "").strip()
+        raw_pick = data.get("pick_id")
+        if raw_pick is None:
+            return None
+        pick_id = str(raw_pick).strip()
+        if not pick_id or pick_id.lower() == "null":
+            return None
         for b in fresh:
             if b["id"] == pick_id:
                 return b
