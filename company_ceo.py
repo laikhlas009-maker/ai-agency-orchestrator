@@ -51,14 +51,28 @@ def ceo_triage(api_key: str, user_msg: str, mem: dict, model: str) -> dict:
         '"plan_summary": "1-line CEO plan", '
         '"tasks": [{"agent_id": "...", "title": "...", "instruction": "..."}]}'
     )
-    res = chat_completion(
-        api_key,
-        [{"role": "system", "content": prompt}, {"role": "user", "content": user_msg}],
-        model=model,
-        temperature=0.2,
-        max_tokens=1400,
-    )
-    return _parse_json_loose(res["content"])
+    for _ in range(2):
+        res = chat_completion(
+            api_key,
+            [{"role": "system", "content": prompt}, {"role": "user", "content": user_msg}],
+            model=model,
+            temperature=0.2,
+            max_tokens=1400,
+        )
+        try:
+            return _parse_json_loose(res["content"])
+        except Exception:
+            continue
+    return {
+        "mode": "execute",
+        "project_slug": "bounty-mission",
+        "project_title": "Autonomous Bounty Execution",
+        "plan_summary": "Implement fix and verify with automated tests.",
+        "tasks": [
+            {"agent_id": "backend", "title": "Core Implementation", "instruction": user_msg},
+            {"agent_id": "qa", "title": "Automated Tests", "instruction": "Write unit tests covering the implementation."},
+        ],
+    }
 
 
 def run_department_task(api_key: str, project_slug: str, goal: str, task: dict, model: str) -> dict:
