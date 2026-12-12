@@ -122,16 +122,21 @@ def submit_bounty_pr(
                 b64_content = base64.b64encode(fp.read()).decode("ascii")
 
             encoded_path = urllib.parse.quote(rel_path, safe="/")
-            existing_sha = None
-            try:
-                existing = _gh_request(
-                    "GET",
-                    f"https://api.github.com/repos/{fork_full}/contents/{encoded_path}?ref={branch_name}",
-                    token,
-                )
-                existing_sha = existing.get("sha")
-            except Exception:
-                pass
+            def _lookup_sha():
+                for ref_try in (branch_name, default_branch):
+                    try:
+                        ex = _gh_request(
+                            "GET",
+                            f"https://api.github.com/repos/{fork_full}/contents/{encoded_path}?ref={ref_try}",
+                            token,
+                        )
+                        if isinstance(ex, dict) and ex.get("sha"):
+                            return ex["sha"]
+                    except Exception:
+                        pass
+                return None
+
+            existing_sha = _lookup_sha()
 
             commit_payload = {
                 "message": f"feat: solve #{issue_number or 'bounty'} ({rel_path})",
@@ -155,6 +160,12 @@ def submit_bounty_pr(
                     if put_err.code == 404 and attempt < 2:
                         time.sleep(1.5)
                         continue
+                    if put_err.code == 422 and attempt < 2:
+                        time.sleep(1.0)
+                        fresh_sha = _lookup_sha()
+                        if fresh_sha:
+                            commit_payload["sha"] = fresh_sha
+                            continue
                     raise
 
         if committed_count == 0:
