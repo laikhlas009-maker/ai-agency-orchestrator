@@ -1,4 +1,4 @@
-"""Zero-dependency Telegram Bot for AI Agency Orchestrator."""
+"""Zero-dependency Telegram Bot for Autonomous AI Company."""
 
 import json
 import os
@@ -8,7 +8,9 @@ import urllib.request
 from pathlib import Path
 
 from agents import AGENTS, AGENT_MAP
-from orchestrator import DEFAULT_MODEL, chat_completion, orchestrate
+from company_ceo import handle_ceo_message
+from company_workspace import list_project_files, load_memory
+from orchestrator import DEFAULT_MODEL, chat_completion
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -66,12 +68,15 @@ def handle_message(chat_id: int, user_id: int, text: str) -> None:
 
     if text.startswith("/start") or text.startswith("/help"):
         help_msg = (
-            "⚡ AI Agency Orchestrator Bot\n\n"
-            "Just send any task or mission as a normal message, and the Orchestrator will break it down, "
-            "run specialist agents in parallel, and send back the final deliverable.\n\n"
+            "🏢 Autonomous AI Company (CEO Mode)\n\n"
+            "Just message me like your company CEO. Give any goal or responsibility, "
+            "and I will assign departments, create real code/files in company_data/projects/, "
+            "run verification tests, and report back.\n\n"
             "Commands:\n"
-            "/agents - List all 12 specialist agents\n"
-            "/ask <agent_id> <message> - Chat 1-on-1 with one specialist\n"
+            "/projects - List active company projects\n"
+            "/files <project_slug> - List files built in a project\n"
+            "/agents - List all 12 department heads\n"
+            "/ask <agent_id> <message> - Chat 1-on-1 with a department head\n"
             "/model <model_id> - Switch Groq model\n"
             "/myid - Show your Telegram user ID"
         )
@@ -82,9 +87,31 @@ def handle_message(chat_id: int, user_id: int, text: str) -> None:
         send_long_message(chat_id, f"Your Telegram User ID: {user_id}")
         return
 
+    if text.startswith("/projects"):
+        mem = load_memory()
+        projs = mem.get("projects", {})
+        if not projs:
+            send_long_message(chat_id, "No projects yet. Send me a mission to start one!")
+            return
+        lines = [
+            f"📁 {slug} — {p.get('title')} ({len(p.get('files', []))} files, updated {p.get('updated_at')})"
+            for slug, p in projs.items()
+        ]
+        send_long_message(chat_id, "Company Projects:\n\n" + "\n".join(lines))
+        return
+
+    if text.startswith("/files"):
+        parts = text.split(maxsplit=1)
+        if len(parts) < 2:
+            send_long_message(chat_id, "Usage: /files <project_slug>")
+            return
+        files = list_project_files(parts[1].strip())
+        send_long_message(chat_id, f"Files in {parts[1].strip()}:\n" + ("\n".join(files) or "(none)"))
+        return
+
     if text.startswith("/agents"):
         lines = [f"{a['icon']} {a['id']} ({a['name']}): {a['role']}" for a in AGENTS]
-        send_long_message(chat_id, "Specialist Agents:\n\n" + "\n".join(lines))
+        send_long_message(chat_id, "Department Heads:\n\n" + "\n".join(lines))
         return
 
     if text.startswith("/model"):
@@ -117,19 +144,17 @@ def handle_message(chat_id: int, user_id: int, text: str) -> None:
             send_long_message(chat_id, f"Error: {e}")
         return
 
-    tg_call("sendMessage", {"chat_id": chat_id, "text": f"⚡ Mission received! Dispatching specialist agents ({CURRENT_MODEL})..."})
     tg_call("sendChatAction", {"chat_id": chat_id, "action": "typing"})
     try:
-        res = orchestrate(GROQ_KEY, text, model=CURRENT_MODEL)
-        agents_used = ", ".join(f"{r['icon']} {r['agent_name']}" for r in res["agent_results"])
-        header = (
-            f"✅ Done in {res['total_ms'] / 1000:.1f}s ({res['total_tokens']} tokens)\n"
-            f"Team: {agents_used}\n"
-            f"Plan: {res['plan_summary']}\n\n"
+        reply = handle_ceo_message(
+            GROQ_KEY,
+            text,
+            model=CURRENT_MODEL,
+            progress_cb=lambda msg: send_long_message(chat_id, msg),
         )
-        send_long_message(chat_id, header + res["final_output"])
+        send_long_message(chat_id, reply)
     except Exception as e:
-        send_long_message(chat_id, f"❌ Orchestration failed: {e}")
+        send_long_message(chat_id, f"❌ Company execution error: {e}")
 
 
 def main() -> None:
@@ -138,7 +163,7 @@ def main() -> None:
     if not GROQ_KEY:
         raise SystemExit("Missing GROQ_API_KEY in .env")
 
-    print("Telegram AI Agency Bot is running...")
+    print("Autonomous AI Company Telegram Bot is running...")
     offset = 0
     while True:
         try:
