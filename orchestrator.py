@@ -71,8 +71,14 @@ def chat_completion(
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
+    if "gpt-oss" in model:
+        payload["reasoning_effort"] = "low"
     res = _groq_request(GROQ_CHAT_URL, api_key, payload)
-    choice = res["choices"][0]["message"]["content"]
+    choice = (res["choices"][0]["message"].get("content") or "").strip()
+    if not choice:
+        payload["max_tokens"] = max(max_tokens * 2, 3072)
+        res = _groq_request(GROQ_CHAT_URL, api_key, payload)
+        choice = (res["choices"][0]["message"].get("content") or "").strip()
     usage = res.get("usage", {})
     return {"content": choice, "usage": usage}
 
