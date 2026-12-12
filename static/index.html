@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Agency Orchestrator</title>
+  <style>
+    :root {
+      --bg: #0b0d12;
+      --panel: #121620;
+      --panel-2: #181d2a;
+      --border: #242b3d;
+      --text: #e6ebf5;
+      --muted: #8b95ad;
+      --accent: #6366f1;
+      --accent-2: #22d3ee;
+      --success: #34d399;
+      --danger: #f87171;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      overflow: hidden;
+    }
+    .sidebar {
+      width: 290px;
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+    }
+    .brand {
+      padding: 18px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .brand h1 { font-size: 15px; font-weight: 700; letter-spacing: 0.3px; }
+    .badge {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(99,102,241,0.18);
+      color: #a5b4fc;
+      border: 1px solid rgba(99,102,241,0.35);
+    }
+    .search-box {
+      padding: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .search-box input {
+      width: 100%;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 8px 10px;
+      border-radius: 8px;
+      font-size: 13px;
+      outline: none;
+    }
+    .roster {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px 10px 20px;
+    }
+    .div-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin: 12px 6px 6px;
+    }
+    .agent-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: 0.15s ease;
+    }
+    .agent-item:hover { background: var(--panel-2); }
+    .agent-item.active {
+      background: rgba(99,102,241,0.14);
+      border-color: rgba(99,102,241,0.4);
+    }
+    .agent-icon {
+      width: 30px; height: 30px;
+      border-radius: 8px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 15px;
+      background: var(--panel-2);
+      flex-shrink: 0;
+    }
+    .agent-meta { min-width: 0; flex: 1; }
+    .agent-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .agent-role { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+    .topbar {
+      height: 56px;
+      padding: 0 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--panel);
+      gap: 12px;
+    }
+    .mode-tabs { display: flex; gap: 8px; }
+    .tab-btn {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+    }
+    .top-controls { display: flex; align-items: center; gap: 10px; }
+    select, .btn-sec {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 6px 10px;
+      border-radius: 8px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .workspace {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px;
+      max-width: 1100px;
+      width: 100%;
+      margin: 0 auto;
+    }
+    .mission-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 18px;
+    }
+    .mission-card textarea {
+      width: 100%;
+      min-height: 84px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 12px;
+      font-size: 14px;
+      resize: vertical;
+      outline: none;
+      font-family: inherit;
+    }
+    .mission-actions {
+      margin-top: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--accent), #4f46e5);
+      color: #fff;
+      border: none;
+      padding: 9px 18px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
+    .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+    .chip {
+      font-size: 12px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .chip.selected {
+      background: rgba(34,211,238,0.14);
+      border-color: var(--accent-2);
+      color: var(--accent-2);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+      gap: 8px;
+    }
+    .card-title { font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+    .card-sub { font-size: 11px; color: var(--muted); }
+    .pre {
+      white-space: pre-wrap;
+      font-size: 13px;
+      line-height: 1.55;
+      color: #d5dceb;
+      word-break: break-word;
+    }
+    .final-box {
+      background: linear-gradient(180deg, rgba(99,102,241,0.08), rgba(18,22,32,1));
+      border: 1px solid rgba(99,102,241,0.4);
+      border-radius: 12px;
+      padding: 18px;
+    }
+    .status-line {
+      font-size: 13px;
+      color: var(--accent-2);
+      margin: 8px 0 14px;
+    }
+    .modal-bg {
+      position: fixed; inset: 0;
+      background: rgba(0,0,0,0.65);
+      display: none; align-items: center; justify-content: center;
+      z-index: 50;
+    }
+    .modal-bg.open { display: flex; }
+    .modal {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+      width: 420px;
+      max-width: 92vw;
+    }
+    .modal h2 { font-size: 16px; margin-bottom: 10px; }
+    .modal input {
+      width: 100%;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 9px 10px;
+      border-radius: 8px;
+      margin: 10px 0 14px;
+    }
+    @media (max-width: 768px) {
+      .sidebar { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <h1>⚡ AI Agency</h1>
+      <span class="badge" id="agentCountBadge">12 Agents</span>
+    </div>
+    <div class="search-box">
+      <input id="agentSearch" type="text" placeholder="Search specialist agents..." />
+    </div>
+    <div class="roster" id="agentRoster"></div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="mode-tabs">
+        <button class="tab-btn active" id="tabOrchestrator">Orchestrator</button>
+        <button class="tab-btn" id="tabChat">1-on-1 Agent Chat</button>
+      </div>
+      <div class="top-controls">
+        <select id="modelSelect">
+          <option value="openai/gpt-oss-120b">openai/gpt-oss-120b</option>
+          <option value="qwen/qwen3.8-27b">qwen/qwen3.8-27b</option>
+          <option value="openai/gpt-oss-20b">openai/gpt-oss-20b</option>
+        </select>
+        <button class="btn-sec" id="settingsBtn">🔑 API Key</button>
+      </div>
+    </header>
+
+    <section class="workspace" id="orchestratorView">
+      <div class="mission-card">
+        <textarea id="goalInput" placeholder="Describe your mission... e.g. Build a high-converting landing page, backend API, and launch campaign for a crypto alert SaaS"></textarea>
+        <div class="mission-actions">
+          <div class="chips" id="agentChips"></div>
+          <button class="btn-primary" id="runBtn">Run Orchestrator</button>
+        </div>
+      </div>
+
+      <div id="statusArea"></div>
+      <div id="planArea"></div>
+      <div class="grid" id="subResultsArea"></div>
+      <div id="finalArea"></div>
+    </section>
+
+    <section class="workspace" id="chatView" style="display:none;">
+      <div class="mission-card">
+        <div class="card-head">
+          <div class="card-title" id="chatAgentTitle">Select an agent from the sidebar</div>
+        </div>
+        <div id="chatMessages" style="max-height:420px;overflow-y:auto;margin:12px 0;display:flex;flex-direction:column;gap:10px;"></div>
+        <div style="display:flex;gap:8px;">
+          <input id="chatInput" type="text" placeholder="Ask this specialist directly..." style="flex:1;background:var(--panel-2);border:1px solid var(--border);color:var(--text);padding:10px;border-radius:8px;" />
+          <button class="btn-primary" id="chatSendBtn">Send</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="modal-bg" id="settingsModal">
+    <div class="modal">
+      <h2>Groq API Key Settings</h2>
+      <p class="card-sub">Stored in your browser localStorage (or leave blank to use server .env).</p>
+      <input id="apiKeyInput" type="password" placeholder="gsk_..." />
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button class="btn-sec" id="closeModalBtn">Cancel</button>
+        <button class="btn-primary" id="saveKeyBtn">Save Key</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let agents = [];
+    let selectedAgents = new Set();
+    let activeChatAgent = null;
+    let chatHistory = [];
+
+    const getKey = () => localStorage.getItem("groq_api_key") || "";
+    const headers = () => {
+      const h = { "Content-Type": "application/json" };
+      if (getKey()) h["X-Groq-Key"] = getKey();
+      return h;
+    };
+
+    async function init() {
+      const [aRes, mRes] = await Promise.all([
+        fetch("/api/agents"),
+        fetch("/api/models", { headers: headers() })
+      ]);
+      const aData = await aRes.json();
+      agents = aData.agents || [];
+      document.getElementById("agentCountBadge").textContent = `${agents.length} Agents`;
+      renderRoster();
+      renderChips();
+      if (agents.length) selectChatAgent(agents[0]);
+
+      const mData = await mRes.json();
+      if (mData.models && mData.models.length) {
+        const sel = document.getElementById("modelSelect");
+        sel.innerHTML = mData.models.map(m => `<option value="${m}">${m}</option>`).join("");
+        if (mData.models.includes("openai/gpt-oss-20b")) sel.value = "openai/gpt-oss-20b";
+      }
+    }
+
+    function renderRoster(filter = "") {
+      const root = document.getElementById("agentRoster");
+      const q = filter.toLowerCase();
+      const grouped = {};
+      for (const a of agents) {
+        if (q && !a.name.toLowerCase().includes(q) && !a.role.toLowerCase().includes(q) && !a.division.toLowerCase().includes(q)) continue;
+        (grouped[a.division] = grouped[a.division] || []).push(a);
+      }
+      root.innerHTML = Object.entries(grouped).map(([div, list]) => `
+        <div class="div-label">${div}</div>
+        ${list.map(a => `
+          <div class="agent-item ${activeChatAgent?.id === a.id ? "active" : ""}" onclick="selectChatAgentById('${a.id}')">
+            <div class="agent-icon">${a.icon}</div>
+            <div class="agent-meta">
+              <div class="agent-name">${a.name}</div>
+              <div class="agent-role">${a.role}</div>
+            </div>
+          </div>
+        `).join("")}
+      `).join("");
+    }
+
+    function renderChips() {
+      const box = document.getElementById("agentChips");
+      box.innerHTML = agents.slice(0, 6).map(a => `
+        <span class="chip ${selectedAgents.has(a.id) ? "selected" : ""}" onclick="toggleChip('${a.id}')">${a.icon} ${a.name}</span>
+      `).join("");
+    }
+
+    window.toggleChip = (id) => {
+      if (selectedAgents.has(id)) selectedAgents.delete(id);
+      else selectedAgents.add(id);
+      renderChips();
+    };
+
+    window.selectChatAgentById = (id) => {
+      const a = agents.find(x => x.id === id);
+      if (a) {
+        selectChatAgent(a);
+        switchTab("chat");
+      }
+    };
+
+    function selectChatAgent(a) {
+      activeChatAgent = a;
+      chatHistory = [];
+      document.getElementById("chatAgentTitle").textContent = `${a.icon} ${a.name} — ${a.division}`;
+      document.getElementById("chatMessages").innerHTML = `<div class="card-sub">${a.role}</div>`;
+      renderRoster(document.getElementById("agentSearch").value);
+    }
+
+    function switchTab(mode) {
+      const isOrch = mode === "orch";
+      document.getElementById("orchestratorView").style.display = isOrch ? "block" : "none";
+      document.getElementById("chatView").style.display = isOrch ? "none" : "block";
+      document.getElementById("tabOrchestrator").classList.toggle("active", isOrch);
+      document.getElementById("tabChat").classList.toggle("active", !isOrch);
+    }
+
+    document.getElementById("tabOrchestrator").onclick = () => switchTab("orch");
+    document.getElementById("tabChat").onclick = () => switchTab("chat");
+    document.getElementById("agentSearch").oninput = (e) => renderRoster(e.target.value);
+
+    document.getElementById("runBtn").onclick = async () => {
+      const goal = document.getElementById("goalInput").value.trim();
+      if (!goal) return;
+      const btn = document.getElementById("runBtn");
+      btn.disabled = true;
+      btn.textContent = "Orchestrating...";
+      document.getElementById("statusArea").innerHTML = `<div class="status-line">⚡ Planning subtasks & dispatching specialist agents in parallel...</div>`;
+      document.getElementById("planArea").innerHTML = "";
+      document.getElementById("subResultsArea").innerHTML = "";
+      document.getElementById("finalArea").innerHTML = "";
+
+      try {
+        const res = await fetch("/api/orchestrate", {
+          method: "POST",
+          headers: headers(),
+          body: JSON.stringify({
+            goal,
+            model: document.getElementById("modelSelect").value,
+            agents: selectedAgents.size ? Array.from(selectedAgents) : null
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Request failed");
+
+        document.getElementById("statusArea").innerHTML = `<div class="status-line">✅ Completed in ${(data.total_ms/1000).toFixed(2)}s · ${data.total_tokens} tokens</div>`;
+        document.getElementById("planArea").innerHTML = `
+          <div class="card" style="margin-bottom:14px;">
+            <div class="card-head"><div class="card-title">🧭 Orchestrator Plan</div></div>
+            <div class="pre">${escapeHtml(data.plan_summary)}</div>
+          </div>`;
+
+        document.getElementById("subResultsArea").innerHTML = (data.agent_results || []).map(r => `
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">${r.icon} ${escapeHtml(r.agent_name)}</div>
+              <span class="card-sub">${r.latency_ms}ms</span>
+            </div>
+            <div class="card-sub" style="margin-bottom:8px;">${escapeHtml(r.title)}</div>
+            <div class="pre">${escapeHtml(r.output)}</div>
+          </div>
+        `).join("");
+
+        document.getElementById("finalArea").innerHTML = `
+          <div class="final-box">
+            <div class="card-head">
+              <div class="card-title">🏁 Final Synthesized Deliverable</div>
+              <button class="btn-sec" onclick="copyFinal()">Copy</button>
+            </div>
+            <div class="pre" id="finalText">${escapeHtml(data.final_output)}</div>
+          </div>`;
+      } catch (err) {
+        document.getElementById("statusArea").innerHTML = `<div class="status-line" style="color:var(--danger);">❌ ${escapeHtml(err.message)}</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Run Orchestrator";
+      }
+    };
+
+    window.copyFinal = () => {
+      navigator.clipboard.writeText(document.getElementById("finalText").textContent);
+    };
+
+    document.getElementById("chatSendBtn").onclick = async () => {
+      if (!activeChatAgent) return;
+      const input = document.getElementById("chatInput");
+      const msg = input.value.trim();
+      if (!msg) return;
+      input.value = "";
+      const box = document.getElementById("chatMessages");
+      box.innerHTML += `<div class="card"><b>You:</b><div class="pre">${escapeHtml(msg)}</div></div>`;
+      chatHistory.push({ role: "user", content: msg });
+
+      const res = await fetch("/api/agent-chat", {
+        method: "POST",
+        headers: headers(),
+        body: JSON.stringify({
+          agent_id: activeChatAgent.id,
+          message: msg,
+          history: chatHistory,
+          model: document.getElementById("modelSelect").value
+        })
+      });
+      const data = await res.json();
+      const reply = data.reply || data.error || "Error";
+      chatHistory.push({ role: "assistant", content: reply });
+      box.innerHTML += `<div class="card"><b>${activeChatAgent.icon} ${activeChatAgent.name}:</b><div class="pre">${escapeHtml(reply)}</div></div>`;
+      box.scrollTop = box.scrollHeight;
+    };
+
+    document.getElementById("settingsBtn").onclick = () => {
+      document.getElementById("apiKeyInput").value = getKey();
+      document.getElementById("settingsModal").classList.add("open");
+    };
+    document.getElementById("closeModalBtn").onclick = () => document.getElementById("settingsModal").classList.remove("open");
+    document.getElementById("saveKeyBtn").onclick = () => {
+      localStorage.setItem("groq_api_key", document.getElementById("apiKeyInput").value.trim());
+      document.getElementById("settingsModal").classList.remove("open");
+    };
+
+    function escapeHtml(s) {
+      return String(s || "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+    }
+
+    init();
+  </script>
+</body>
+</html>
