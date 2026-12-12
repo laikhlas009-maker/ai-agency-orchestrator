@@ -84,6 +84,8 @@ def fetch_open_bounties(limit: int = 10) -> list[dict]:
                 )
                 if not has_bounty_signal:
                     continue
+                if "intern" in label_names or "[intern]" in title_l:
+                    continue
                 skip_phrases = (
                     "[radar]",
                     "[alert]",
@@ -200,6 +202,11 @@ def is_bounty_claimed(repo_full: str, issue_number: int | None) -> bool:
         "/claim",
         "working on this",
         "assigned to me",
+        "pull request submitted",
+        "opened a pr",
+        "submitted a pr",
+        "/pull/",
+        "pr #",
     )
     try:
         comments = _http_get_json(
