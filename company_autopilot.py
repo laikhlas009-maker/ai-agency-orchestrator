@@ -221,7 +221,7 @@ def is_bounty_claimed(repo_full: str, issue_number: int | None) -> bool:
             return False
         for c in comments:
             user_l = ((c.get("user") or {}).get("login") or "").lower()
-            if user_l == owner_l or user_l.endswith("[bot]")
+            if user_l == owner_l or user_l.endswith("[bot]"):
                 continue
             body_l = (c.get("body") or "").lower()
             if any(p in body_l for p in claim_phrases):
