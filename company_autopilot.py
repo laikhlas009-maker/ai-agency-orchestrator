@@ -74,6 +74,7 @@ def fetch_open_bounties(limit: int = 10) -> list[dict]:
                     "wholetroutmedia/",
                     "oss-bot-trap",
                     "bounty-tmplpath",
+                    "clankernation/openagents",
                 )
                 if any(sr in repo_full_check for sr in skip_repos):
                     continue
@@ -221,7 +222,9 @@ def is_bounty_claimed(repo_full: str, issue_number: int | None) -> bool:
             return False
         for c in comments:
             user_l = ((c.get("user") or {}).get("login") or "").lower()
-            if user_l == owner_l or user_l.endswith("[bot]"):
+            is_owner = user_l == owner_l
+            is_bot = user_l.endswith("[bot]")
+            if is_owner or is_bot:
                 continue
             body_l = (c.get("body") or "").lower()
             if any(p in body_l for p in claim_phrases):
